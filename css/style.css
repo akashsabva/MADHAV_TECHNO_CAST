@@ -3147,3 +3147,15 @@ button {
   background: var(--clr-accent);
   color: var(--clr-dark);
 }
+
+/* ── ENQUIRY FORM EXTRAS ────────────────── */
+.form__phone { display: flex; gap: 8px; }
+.form__phone .form__input { flex: 1; min-width: 0; }
+.form__cc { flex: 0 0 132px; width: 132px; }
+.form__qtytype { flex: 0 0 120px; width: 120px; }
+.form__hint { display: block; margin-top: 6px; font-size: 0.78rem; color: var(--clr-text-muted); }
+.form__hint a { color: var(--clr-primary); font-weight: 600; }
+.form__hp { position: absolute !important; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+.form__captcha:empty { display: none; }
+.form__captcha { margin: 4px 0 16px; }
+.spec-table td.nw { white-space: nowrap; }
