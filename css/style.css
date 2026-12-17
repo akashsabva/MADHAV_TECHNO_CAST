@@ -3158,3 +3158,4 @@ button {
 .form__hp { position: absolute !important; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
 .form__captcha:empty { display: none; }
 .form__captcha { margin: 4px 0 16px; }
+.spec-table td.nw { white-space: nowrap; }
