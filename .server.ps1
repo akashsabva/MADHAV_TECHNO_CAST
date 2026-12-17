@@ -31,6 +31,7 @@ while ($listener.IsListening) {
             ".jpg"  = "image/jpeg"
             ".jpeg" = "image/jpeg"
             ".gif"  = "image/gif"
+            ".webp" = "image/webp"
             ".svg"  = "image/svg+xml"
             ".ico"  = "image/x-icon"
             ".pdf"  = "application/pdf"
