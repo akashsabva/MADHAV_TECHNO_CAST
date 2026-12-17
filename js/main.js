@@ -262,65 +262,151 @@
   /* ============================================================
      MAIN CONTACT FORM  (contact.html)
   ============================================================ */
+  // reCAPTCHA v2 site key from google.com/recaptcha/admin. Leave empty until the
+  // key is created and reCAPTCHA is switched on for the template in EmailJS.
+  const RECAPTCHA_SITE_KEY = '';
+  const MIN_FILL_MS = 4000;              // humans need a few seconds to fill the form
+  const RATE_KEY = 'mtc_enquiry_times';  // per-browser submission log
+  const RATE_GAP_MS = 60 * 1000;         // at least 1 minute between enquiries
+  const RATE_MAX_PER_HOUR = 3;
+  const MTC_PHONE = '+91 98984 40909';
+  const MTC_EMAIL = 'admin@madhavtechnocast.com';
+
+  /** Escape text for use inside HTML */
+  function escapeHTML(str) {
+    return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  /** Customer message -> safe HTML: escape first, then line breaks to <br> */
+  function messageToHTML(str) {
+    return escapeHTML(str).replace(/\r\n|\r|\n/g, '<br>');
+  }
+
+  /** Phone in international form: "+<digits>", or '' when none given */
+  function internationalPhone(raw, countryCode) {
+    const v = raw.trim();
+    if (!v) return '';
+    if (v.startsWith('+')) return '+' + v.replace(/\D/g, '');           // already has a country code
+    let digits = v.replace(/\D/g, '');
+    if (digits.startsWith('00')) return '+' + digits.slice(2);          // 00 international prefix
+    digits = digits.replace(/^0+/, '');                                // drop trunk zero (e.g. 098...)
+    return '+' + countryCode + digits;
+  }
+
+  function readRateLog() {
+    try { return JSON.parse(localStorage.getItem(RATE_KEY) || '[]').filter(t => Date.now() - t < 3600 * 1000); }
+    catch (e) { return []; }
+  }
+  function writeRateLog(times) {
+    try { localStorage.setItem(RATE_KEY, JSON.stringify(times)); } catch (e) { /* storage blocked: skip */ }
+  }
+
   if (contactForm) {
+    const formOpenedAt = Date.now();
+    let captchaWidget = null;
+
+    if (RECAPTCHA_SITE_KEY) {
+      window.mtcCaptchaReady = function () {
+        captchaWidget = window.grecaptcha.render('contact-captcha', { sitekey: RECAPTCHA_SITE_KEY });
+      };
+      const sc = document.createElement('script');
+      sc.src = 'https://www.google.com/recaptcha/api.js?onload=mtcCaptchaReady&render=explicit';
+      sc.async = true; sc.defer = true;
+      document.head.appendChild(sc);
+    }
+
+    const val = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+    const fieldError = (id, msg) => {
+      const el = document.getElementById('contact-' + id), err = document.getElementById('error-' + id);
+      if (el) el.classList.add('invalid');
+      if (err) err.textContent = msg;
+    };
+
     contactForm.addEventListener('submit', function (e) {
       e.preventDefault();
 
-      /* ── Grab fields ── */
-      const nameEl    = document.getElementById('contact-name');
-      const phoneEl   = document.getElementById('contact-phone');
-      const emailEl   = document.getElementById('contact-email');
-      const companyEl = document.getElementById('contact-company');
-      const countryEl = document.getElementById('contact-country');
-      const productEl = document.getElementById('contact-product');
-      const weightEl  = document.getElementById('contact-weight');
-      const qtyEl     = document.getElementById('contact-qty');
-      const msgEl     = document.getElementById('contact-message');
-
-      const errName  = document.getElementById('error-name');
-      const errPhone = document.getElementById('error-phone');
-      const errEmail = document.getElementById('error-email');
-      const errMsg   = document.getElementById('error-message');
-
       /* ── Clear previous errors ── */
-      [nameEl, phoneEl, emailEl, msgEl].forEach(f => { if (f) f.classList.remove('invalid'); });
-      [errName, errPhone, errEmail, errMsg].forEach(el => { if (el) el.textContent = ''; });
+      contactForm.querySelectorAll('.invalid').forEach(f => f.classList.remove('invalid'));
+      contactForm.querySelectorAll('.form__error').forEach(el => { el.textContent = ''; });
       if (formSuccess) formSuccess.innerHTML = '';
 
       /* ── Validate ── */
       let valid = true;
+      const name = val('contact-name'), company = val('contact-company'), country = val('contact-country');
+      const email = val('contact-email'), message = val('contact-message'), drawing = val('contact-drawing');
+      const phoneRaw = val('contact-phone');
+      const phone = internationalPhone(phoneRaw, val('contact-cc') || '91');
 
-      if (nameEl && !nameEl.value.trim()) {
-        nameEl.classList.add('invalid');
-        if (errName) errName.textContent = 'Please enter your full name.';
-        valid = false;
+      if (!name) { fieldError('name', 'Please enter your full name.'); valid = false; }
+      if (!company) { fieldError('company', 'Please enter your company name.'); valid = false; }
+      if (!country) { fieldError('country', 'Please enter your country.'); valid = false; }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { fieldError('email', 'Please enter a valid email address.'); valid = false; }
+      if (phoneRaw && !/^\+\d{8,15}$/.test(phone)) { fieldError('phone', 'Please enter a valid phone number, or leave blank.'); valid = false; }
+      if (drawing && !/^https?:\/\/\S+$/i.test(drawing)) { fieldError('drawing', 'Please paste a full link starting with https://, or leave blank.'); valid = false; }
+      if (message.length < 10) { fieldError('message', 'Please enter a message (min. 10 characters).'); valid = false; }
+
+      let captchaToken = '';
+      if (RECAPTCHA_SITE_KEY) {
+        captchaToken = (window.grecaptcha && captchaWidget !== null) ? window.grecaptcha.getResponse(captchaWidget) : '';
+        if (!captchaToken) { setStatus(formSuccess, 'Please tick "I\'m not a robot" before sending.', true); valid = false; }
       }
-
-      if (emailEl) {
-        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-        if (!emailEl.value.trim() || !emailRegex.test(emailEl.value.trim())) {
-          emailEl.classList.add('invalid');
-          if (errEmail) errEmail.textContent = 'Please enter a valid email address.';
-          valid = false;
-        }
-      }
-
-      if (phoneEl && phoneEl.value.trim() !== '') {
-        const ph = phoneEl.value.trim().replace(/[\s\-\(\)+]/g, '');
-        if (!ph || !/^\d{7,15}$/.test(ph)) {
-          phoneEl.classList.add('invalid');
-          if (errPhone) errPhone.textContent = 'Please enter a valid phone number, or leave blank.';
-          valid = false;
-        }
-      }
-
-      if (msgEl && msgEl.value.trim().length < 10) {
-        msgEl.classList.add('invalid');
-        if (errMsg) errMsg.textContent = 'Please enter a message (min. 10 characters).';
-        valid = false;
-      }
-
       if (!valid) return;
+
+      /* ── Spam checks: honeypot filled or sent too fast -> pretend success, send nothing ── */
+      if (val('contact-website') !== '' || Date.now() - formOpenedAt < MIN_FILL_MS) {
+        contactForm.reset();
+        setStatus(formSuccess, '✅ Enquiry sent successfully! We will contact you within one business day.', false);
+        return;
+      }
+
+      /* ── Per-browser rate limit ── */
+      const times = readRateLog();
+      if (times.length && Date.now() - times[times.length - 1] < RATE_GAP_MS) {
+        setStatus(formSuccess, 'Your enquiry was just sent. Please wait a minute before sending another one.', true); return;
+      }
+      if (times.length >= RATE_MAX_PER_HOUR) {
+        setStatus(formSuccess, `Too many enquiries from this browser. Please call ${MTC_PHONE} or email ${MTC_EMAIL}.`, true); return;
+      }
+
+      /* ── Build template values (links and HTML are built here, already safe) ── */
+      const product = val('contact-product') || 'Not specified';
+      const oneLine = t => t.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const subject = oneLine(`New Casting Enquiry: ${product} – ${name}`);
+      const phoneDigits = phone.replace(/\D/g, '');
+      const waText = `Hello ${name}, thank you for your enquiry to Madhav Techno Cast regarding ${product}.`;
+      const whatsappUrl = phoneDigits ? `https://wa.me/${phoneDigits}?text=${encodeURIComponent(waText)}` : '';
+      const callUrl = phoneDigits ? `tel:+${phoneDigits}` : '';
+      const replyMailto = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent('Re: ' + subject)}`;
+      const btn = (href, label, colour) => `<a href="${escapeHTML(href)}" style="display:inline-block;padding:10px 18px;margin:4px 6px 4px 0;border-radius:6px;background:${colour};color:#ffffff;text-decoration:none;font-weight:600;">${label}</a>`;
+      const submittedAt = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }).format(new Date()) + ' IST';
+      const qty = val('contact-qty');
+
+      const templateParams = {
+        subject_line   : subject,                                // plain text: use {{{subject_line}}} in the Subject
+        from_name      : name,
+        company        : company,
+        country        : country,
+        email          : email,
+        phone          : phone || 'Not provided',
+        product        : product,
+        material_grade : val('contact-grade') || 'Not specified',
+        supply_condition: val('contact-supply') || 'Not specified',
+        weight         : val('contact-weight') || 'Not specified',
+        quantity       : qty ? `${qty} (${val('contact-qty-type')})` : 'Not specified',
+        drawing_link   : drawing || 'Not provided',
+        message        : message,                                // plain text
+        message_html   : messageToHTML(message),                 // escaped, with <br>: use {{{message_html}}}
+        whatsapp_url   : whatsappUrl,
+        call_url       : callUrl,
+        reply_mailto   : replyMailto,
+        whatsapp_button: whatsappUrl ? btn(whatsappUrl, 'Reply on WhatsApp', '#25d366') : '',   // empty = hidden
+        call_button    : callUrl ? btn(callUrl, 'Call Back', '#0f2b5c') : '',                   // empty = hidden
+        email_button   : btn(replyMailto, 'Reply by Email', '#0284c7'),
+        submitted_at   : submittedAt,
+        page_url       : window.location.href,
+        referrer       : document.referrer || 'Direct visit',
+        'g-recaptcha-response': captchaToken
+      };
 
       /* ── Send via EmailJS ── */
       const submitBtn = contactForm.querySelector('[type="submit"]');
@@ -330,46 +416,31 @@
         submitBtn.innerHTML = '<i class="ph ph-spinner"></i> Sending…';
       }
 
-      const templateParams = {
-        from_name : nameEl  ? nameEl.value.trim()   : '',
-        company   : companyEl ? companyEl.value.trim() : 'Not provided',
-        country   : countryEl ? countryEl.value.trim() : 'Not provided',
-        phone     : phoneEl ? phoneEl.value.trim()   : '',
-        email     : emailEl ? emailEl.value.trim()   : 'Not provided',
-        product   : productEl ? (productEl.value || 'Not specified') : 'Not specified',
-        weight    : weightEl  ? (weightEl.value.trim() || 'Not specified') : 'Not specified',
-        quantity  : qtyEl     ? (qtyEl.value.trim()    || 'Not specified') : 'Not specified',
-        message   : msgEl     ? msgEl.value.trim()    : ''
-      };
-
       sendEmail(templateParams)
         .then(() => {
+          times.push(Date.now()); writeRateLog(times);
           contactForm.reset();
-          setStatus(
-            formSuccess,
-            '✅ Enquiry sent successfully! We will contact you within one business day.',
-            false
-          );
+          if (RECAPTCHA_SITE_KEY && window.grecaptcha && captchaWidget !== null) window.grecaptcha.reset(captchaWidget);
+          setStatus(formSuccess, '✅ Enquiry sent successfully! We will contact you within one business day.', false);
           resetBtn(submitBtn, originalBtnHTML);
-          setTimeout(() => { if (formSuccess) formSuccess.innerHTML = ''; }, 8000);
         })
         .catch(err => {
           console.error('EmailJS error:', err);
           setStatus(
             formSuccess,
-            '❌ Something went wrong. Please call us at <a href="tel:+919898440909" style="color:#0f4c81;">+91 98984 40909</a> or WhatsApp us.',
+            `❌ Sorry, your enquiry could not be sent. Please call or WhatsApp <a href="tel:+919898440909" style="color:#0f4c81;">${MTC_PHONE}</a> or email <a href="mailto:${MTC_EMAIL}" style="color:#0f4c81;">${MTC_EMAIL}</a>.`,
             true
           );
+          if (RECAPTCHA_SITE_KEY && window.grecaptcha && captchaWidget !== null) window.grecaptcha.reset(captchaWidget);
           resetBtn(submitBtn, originalBtnHTML);
         });
     });
 
     /* Live validation clear */
-    ['contact-name', 'contact-phone', 'contact-email', 'contact-message'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.addEventListener('input', () => {
+    contactForm.querySelectorAll('input, textarea, select').forEach(el => {
+      el.addEventListener('input', () => {
         el.classList.remove('invalid');
-        const err = document.getElementById(id.replace('contact-', 'error-'));
+        const err = document.getElementById(el.id.replace('contact-', 'error-'));
         if (err) err.textContent = '';
       });
     });
