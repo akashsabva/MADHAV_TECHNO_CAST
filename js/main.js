@@ -109,17 +109,16 @@
   });
 
   /* ─── ACTIVE NAV LINK (Multi-page) ─────── */
-  const currentPage = window.location.pathname.split('/').pop() || 'index.html';
+  // Mark exactly one menu item: the section this page belongs to.
+  // Works for "/about.html", "/about" and "/" (GitHub Pages serves all of them).
+  const pathParts = window.location.pathname.split('/');
+  const pageName = (pathParts.pop() || 'index').replace(/\.html$/, '');
+  const inProductsFolder = pathParts.pop() === 'products';
+  const PRODUCT_SECTION = ['products', 'ms-grades', 'periodic-table'];
+  const section = (inProductsFolder || PRODUCT_SECTION.includes(pageName)) ? 'products' : pageName;
   document.querySelectorAll('.navbar__link, .navbar__mobile-link').forEach(link => {
-    const href = link.getAttribute('href') || '';
-    const linkPage = href.split('/').pop();
-    if (
-      linkPage === currentPage ||
-      (currentPage === '' && linkPage === 'index.html') ||
-      (currentPage.includes('product') && href.includes('products'))
-    ) {
-      link.classList.add('active');
-    }
+    const target = (link.getAttribute('href') || '').split('#')[0].split('/').pop().replace(/\.html$/, '');
+    link.classList.toggle('active', target === section);
   });
 
   /* ─── HERO SLIDER (Homepage only) ──────── */
