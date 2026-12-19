@@ -1,0 +1,91 @@
+/* ============================================================
+   MATERIAL DATA SHEETS PAGE – material-data-sheets.html only
+   (chips reuse .pt-chip from periodic-table.css)
+   ============================================================ */
+.mds-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
+.mds-tools input {
+  flex: 1 1 320px; min-width: 0; padding: 11px 14px;
+  border: 1px solid var(--clr-grey-2); border-radius: var(--border-radius-sm);
+  font-family: var(--font-main); font-size: 0.92rem; color: var(--clr-text); background: var(--clr-white);
+}
+.mds-tools input:focus-visible { outline: 3px solid var(--clr-accent); outline-offset: 2px; }
+.mds-count { font-size: 0.88rem; color: var(--clr-text-muted); }
+.mds-chips { margin-bottom: 28px; }
+.mds-empty { padding: 24px 0; color: var(--clr-text-muted); }
+.mds-empty a { color: var(--clr-primary-light); font-weight: 600; text-decoration: underline; }
+
+.mds-group {
+  margin: 36px 0 16px; padding-bottom: 8px; border-bottom: 2px solid var(--clr-grey-2);
+  font-family: var(--font-heading); font-size: 1.35rem; font-weight: 800; color: var(--clr-dark);
+}
+.mds-group:first-child { margin-top: 0; }
+.mds-card[hidden], .mds-group[hidden] { display: none; }
+.mds-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.mds-group { grid-column: 1 / -1; }
+
+.mds-card {
+  display: flex; flex-direction: column;
+  background: var(--clr-white); border: 1px solid var(--clr-grey-2);
+  border-top: 3px solid var(--clr-primary); border-radius: var(--border-radius-md);
+  box-shadow: var(--shadow-sm); scroll-margin-top: 110px;
+}
+.mds-card:target { box-shadow: 0 0 0 3px rgba(15, 43, 92, 0.18); }
+.mds-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 18px 10px; }
+.mds-card__fam { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--clr-accent-dark); }
+.mds-card__name { font-family: var(--font-heading); font-size: 1.2rem; font-weight: 800; color: var(--clr-dark); line-height: 1.3; }
+.mds-card__std { font-size: 0.8rem; color: var(--clr-text-muted); line-height: 1.5; margin-top: 2px; }
+.mds-print {
+  flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 6px 12px;
+  border: 1px solid var(--clr-grey-2); border-radius: 50px; font-size: 0.78rem; font-weight: 600; color: var(--clr-primary);
+}
+.mds-print:hover { border-color: var(--clr-primary); }
+.mds-print:focus-visible, .mds-quote:focus-visible, .mds-more:focus-visible { outline: 3px solid var(--clr-accent); outline-offset: 2px; }
+.mds-card__body { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; padding: 4px 18px 14px; flex: 1; }
+.mds-label { margin: 10px 0 6px; font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--clr-text-muted); }
+.mds-card__body > div > .mds-label:first-child { margin-top: 0; }
+.mds-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+.mds-table th, .mds-table td { padding: 5px 8px; border-bottom: 1px solid var(--clr-grey-1); text-align: left; vertical-align: top; }
+.mds-table th { width: 46%; font-weight: 500; color: var(--clr-text-muted); }
+.mds-table td { font-weight: 600; color: var(--clr-dark); }
+.mds-table tr:nth-child(even) { background: #f8fafc; }
+.mds-text { font-size: 0.84rem; color: var(--clr-dark); line-height: 1.55; }
+.mds-eq { display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; color: var(--clr-dark); }
+.mds-eq span { display: inline-block; min-width: 46px; margin-right: 6px; font-weight: 700; color: var(--clr-primary); }
+.mds-note { margin-top: 10px; font-size: 0.8rem; color: var(--clr-text-muted); font-style: italic; line-height: 1.5; }
+.mds-card__foot {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px;
+  padding: 12px 18px; border-top: 1px dashed var(--clr-grey-2); font-size: 0.84rem;
+}
+.mds-quote { font-weight: 700; color: var(--clr-primary); }
+.mds-more { color: var(--clr-text-muted); text-decoration: underline; }
+.mds-quote:hover, .mds-more:hover { color: var(--clr-primary-light); }
+.mds-disclaimer {
+  margin-top: 36px; padding: 18px 20px; background: var(--clr-grey-1); border-radius: var(--border-radius-md);
+  font-size: 0.86rem; line-height: 1.7; color: var(--clr-text-muted);
+}
+.mds-disclaimer p + p { margin-top: 8px; }
+.mds-disclaimer a { color: var(--clr-primary-light); font-weight: 600; text-decoration: underline; }
+
+@media (max-width: 1024px) { .mds-list { grid-template-columns: 1fr; } }
+@media (max-width: 560px) {
+  .mds-card__body { grid-template-columns: 1fr; gap: 6px; }
+  .mds-card__head { padding: 14px 14px 8px; }
+  .mds-card__body { padding: 4px 14px 12px; }
+  .mds-card__foot { padding: 12px 14px; }
+}
+
+/* Print one data sheet: only the chosen card is printed */
+@media print {
+  body.mds-printing .topbar, body.mds-printing .navbar, body.mds-printing .footer, body.mds-printing .whatsapp-float,
+  body.mds-printing .scroll-top, body.mds-printing .lightbox, body.mds-printing .page-banner, body.mds-printing .cta-strip,
+  body.mds-printing .mds-tools, body.mds-printing .mds-chips, body.mds-printing .mds-group, body.mds-printing .mds-disclaimer,
+  body.mds-printing .mds-empty, body.mds-printing .mds-card:not(.is-printing),
+  body.mds-printing .mds-print, body.mds-printing .mds-card__foot { display: none !important; }
+  body.mds-printing .section { padding: 0; }
+  body.mds-printing .mds-list { display: block; }
+  body.mds-printing .mds-card.is-printing { box-shadow: none; border-color: #999; break-inside: avoid; }
+  body.mds-printing .mds-card.is-printing::after {
+    content: 'Madhav Techno Cast · madhavtechnocast.com · +91 98984 40909 · Indicative values – the current standard and purchase order govern.';
+    display: block; padding: 10px 18px; font-size: 9pt; color: #444;
+  }
+}

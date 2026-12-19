@@ -114,7 +114,7 @@
   const pathParts = window.location.pathname.split('/');
   const pageName = (pathParts.pop() || 'index').replace(/\.html$/, '');
   const inProductsFolder = pathParts.pop() === 'products';
-  const PRODUCT_SECTION = ['products', 'ms-grades', 'periodic-table'];
+  const PRODUCT_SECTION = ['products', 'ms-grades', 'periodic-table', 'material-data-sheets'];
   const section = (inProductsFolder || PRODUCT_SECTION.includes(pageName)) ? 'products' : pageName;
   document.querySelectorAll('.navbar__link, .navbar__mobile-link').forEach(link => {
     const target = (link.getAttribute('href') || '').split('#')[0].split('/').pop().replace(/\.html$/, '');
