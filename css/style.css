@@ -1452,8 +1452,19 @@ button {
 
 .footer__grid {
   display: grid;
-  grid-template-columns: 1.6fr 1fr 1fr 1.4fr;
-  gap: 40px;
+  /* brand | quick links | products | resources | contact */
+  grid-template-columns: 1.4fr 1fr 1.3fr 1fr 1.3fr;
+  gap: 32px;
+}
+
+/* Small laptops: brand on its own row, the four link columns below it */
+@media (min-width: 1025px) and (max-width: 1199px) {
+  .footer__grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .footer__brand {
+    grid-column: 1 / -1;
+  }
 }
 
 .footer__logo-text {
