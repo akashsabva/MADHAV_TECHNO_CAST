@@ -1,4 +1,4 @@
-/* Material data sheets – search, filter and print one sheet */
+/* Material data sheets – search and filter the grade list */
 (function () {
   'use strict';
   var list = document.getElementById('mds-list');
@@ -33,22 +33,6 @@
     });
   });
   search.addEventListener('input', apply);
-
-  list.addEventListener('click', function (e) {
-    var b = e.target.closest('.mds-print');
-    if (!b) return;
-    var card = document.getElementById(b.getAttribute('data-print'));
-    var oldTitle = document.title;
-    document.title = card.querySelector('.mds-card__name').textContent + ' – Material Data Sheet – Madhav Techno Cast';
-    document.body.classList.add('mds-printing');
-    card.classList.add('is-printing');
-    window.print();
-    setTimeout(function () {
-      document.body.classList.remove('mds-printing');
-      card.classList.remove('is-printing');
-      document.title = oldTitle;
-    }, 500);
-  });
 
   // A shared link like material-data-sheets.html#astm-a216-wcb opens that grade even if filtered
   var h = location.hash.slice(1);

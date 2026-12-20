@@ -113,7 +113,7 @@
   // Works for "/about.html", "/about" and "/" (GitHub Pages serves all of them).
   const pathParts = window.location.pathname.split('/');
   const pageName = (pathParts.pop() || 'index').replace(/\.html$/, '');
-  const inProductsFolder = pathParts.pop() === 'products';
+  const inProductsFolder = ['products', 'data-sheets'].includes(pathParts.pop());
   const PRODUCT_SECTION = ['products', 'ms-grades', 'periodic-table', 'material-data-sheets'];
   const section = (inProductsFolder || PRODUCT_SECTION.includes(pageName)) ? 'products' : pageName;
   document.querySelectorAll('.navbar__link, .navbar__mobile-link').forEach(link => {

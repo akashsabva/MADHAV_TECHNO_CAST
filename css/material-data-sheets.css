@@ -74,18 +74,52 @@
   .mds-card__foot { padding: 12px 14px; }
 }
 
+/* Card name links to the grade's own page */
+.mds-card__name a { color: inherit; }
+.mds-card__name a:hover { color: var(--clr-primary); text-decoration: underline; }
+
+/* Single-grade page: data-sheets/<grade>.html */
+.mds-sheet { max-width: 900px; }
+.mds-sheet .mds-card { scroll-margin-top: 0; }
+h2.mds-label { font-family: inherit; line-height: 1.4; }
+.mds-intro { font-size: 0.95rem; color: var(--clr-text); line-height: 1.7; margin-bottom: 18px; }
+.mds-actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 22px 0 6px; }
+.mds-actions .btn { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; white-space: normal; text-align: center; justify-content: center; }
+.mds-actions__alt { background: transparent; color: var(--clr-primary); border: 2px solid var(--clr-primary); }
+.mds-actions__alt:hover { background: var(--clr-primary); color: var(--clr-white); }
+.mds-related { margin-top: 28px; }
+.mds-related__title { font-size: 1.1rem; margin-bottom: 10px; }
+.mds-related ul { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.mds-related li a { display: inline-block; padding: 6px 12px; border: 1px solid var(--clr-grey-2); border-radius: 50px; font-size: 0.82rem; font-weight: 600; color: var(--clr-primary); }
+.mds-related li a:hover { border-color: var(--clr-primary); }
+.mds-related p a { font-size: 0.88rem; font-weight: 600; color: var(--clr-primary); }
+
+/* Letterhead and disclaimer: shown only on the printed / PDF data sheet */
+.mds-letterhead, .mds-print-disclaimer { display: none; }
+.mds-letterhead { align-items: center; gap: 14px; padding-bottom: 10px; margin-bottom: 14px; border-bottom: 3px solid var(--clr-primary); }
+.mds-letterhead__logo { width: 34mm; height: auto; }
+.mds-letterhead__co { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 8pt; color: #333; line-height: 1.4; min-width: 0; }
+.mds-letterhead__co span { white-space: nowrap; }
+.mds-letterhead__co strong { font-family: 'Montserrat', sans-serif; font-size: 15pt; letter-spacing: .5px; color: var(--clr-primary); }
+.mds-letterhead__doc { flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 8pt; color: #555; text-align: right; }
+.mds-letterhead__doc strong { font-size: 9.5pt; letter-spacing: 1px; color: #fff; background: var(--clr-primary); padding: 4px 8px; border-radius: 3px; }
+.mds-print-disclaimer { margin-top: 14px; padding-top: 8px; border-top: 1px solid #999; font-size: 8pt; color: #333; line-height: 1.45; }
+.mds-print-disclaimer p { margin: 0 0 6px; }
+.mds-print-disclaimer__foot { text-align: center; color: var(--clr-primary); font-weight: 600; }
+
 /* Print one data sheet: only the chosen card is printed */
 @media print {
+  @page { size: A4; margin: 12mm; }
   body.mds-printing .topbar, body.mds-printing .navbar, body.mds-printing .footer, body.mds-printing .whatsapp-float,
   body.mds-printing .scroll-top, body.mds-printing .lightbox, body.mds-printing .page-banner, body.mds-printing .cta-strip,
   body.mds-printing .mds-tools, body.mds-printing .mds-chips, body.mds-printing .mds-group, body.mds-printing .mds-disclaimer,
   body.mds-printing .mds-empty, body.mds-printing .mds-card:not(.is-printing),
-  body.mds-printing .mds-print, body.mds-printing .mds-card__foot { display: none !important; }
+  body.mds-printing .mds-print, body.mds-printing .mds-card__foot, body.mds-printing .mds-noprint { display: none !important; }
+  body.mds-printing .mds-sheet { max-width: none; padding: 0; }
   body.mds-printing .section { padding: 0; }
   body.mds-printing .mds-list { display: block; }
   body.mds-printing .mds-card.is-printing { box-shadow: none; border-color: #999; break-inside: avoid; }
-  body.mds-printing .mds-card.is-printing::after {
-    content: 'Madhav Techno Cast · madhavtechnocast.com · +91 98984 40909 · Indicative values – the current standard and purchase order govern.';
-    display: block; padding: 10px 18px; font-size: 9pt; color: #444;
-  }
+  body.mds-printing .mds-letterhead { display: flex !important; }
+  body.mds-printing .mds-print-disclaimer { display: block !important; }
+  body.mds-printing, body.mds-printing .mds-letterhead { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
