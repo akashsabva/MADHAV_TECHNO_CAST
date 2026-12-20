@@ -74,6 +74,9 @@
   .mds-card__foot { padding: 12px 14px; }
 }
 
+.mds-ref { margin-top: 8px; font-size: 0.74rem; color: var(--clr-text-muted); line-height: 1.5; }
+.mds-ref strong { color: var(--clr-dark); }
+
 /* Card name links to the grade's own page */
 .mds-card__name a { color: inherit; }
 .mds-card__name a:hover { color: var(--clr-primary); text-decoration: underline; }
