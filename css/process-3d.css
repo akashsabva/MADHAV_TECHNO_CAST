@@ -1,0 +1,198 @@
+/* ── PROCESS: scroll-driven 3D (home page) ──────────────────────────
+   Without .p3d--live (no JS, no WebGL, reduced motion) the steps show
+   as a static grid of cards. js/process-3d.js adds .p3d--live once the
+   3D scene is running. */
+
+.p3d {
+  --p3d-steps: 8;
+  --p3d-nav: 72px;
+  background: radial-gradient(ellipse at 50% 0%, #13254a 0%, var(--clr-dark) 70%);
+  padding-bottom: var(--section-pad);
+}
+
+.p3d .section__header { margin-bottom: 40px; }
+
+.p3d__desc { color: rgba(255, 255, 255, 0.72); }
+.p3d__hint { display: none; }
+.p3d--live .p3d__hint { display: inline; }
+
+/* ── Static fallback: card grid ── */
+.p3d__canvas,
+.p3d__progress { display: none; }
+
+.p3d__steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 20px;
+}
+
+.p3d__step {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: var(--border-radius-md);
+  padding: 24px 22px;
+}
+
+.p3d__step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.p3d__num {
+  font-family: var(--font-heading);
+  font-weight: 800;
+  font-size: 0.85rem;
+  letter-spacing: 0.12em;
+  color: var(--clr-accent);
+}
+
+.p3d__icon {
+  font-size: 1.9rem;
+  color: #fbbf24;
+}
+
+.p3d__title {
+  font-family: var(--font-heading);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--clr-white);
+  line-height: 1.35;
+  margin: 0 0 8px;
+}
+
+.p3d__text {
+  font-size: 0.88rem;
+  line-height: 1.7;
+  color: rgba(255, 255, 255, 0.75);
+  margin: 0;
+}
+
+.p3d__cta { margin-top: 16px; max-width: 100%; }
+
+@media (max-width: 1024px) {
+  .p3d__steps { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 560px) {
+  .p3d__steps { grid-template-columns: 1fr; }
+}
+
+/* ── Live 3D mode ── */
+.p3d--live { padding-bottom: 0; }
+
+.p3d--live .p3d__track {
+  position: relative;
+  height: calc(var(--p3d-steps) * 85vh + 100vh);
+}
+
+.p3d--live .p3d__stage {
+  position: sticky;
+  top: var(--p3d-nav);
+  height: calc(100vh - var(--p3d-nav));
+  overflow: hidden;
+}
+
+.p3d--live .p3d__canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.p3d--live .p3d__overlay {
+  position: relative;
+  height: 100%;
+  pointer-events: none;
+}
+
+.p3d--live .p3d__steps {
+  display: block;
+  position: absolute;
+  left: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: min(380px, calc(100% - 48px));
+}
+
+.p3d--live .p3d__step {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translateY(-50%) translateX(-16px);
+  width: 100%;
+  opacity: 0;
+  visibility: hidden;
+  background: rgba(9, 17, 36, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border-color: rgba(56, 189, 248, 0.25);
+  transition: opacity 0.35s ease, transform 0.35s ease, visibility 0s linear 0.35s;
+}
+
+.p3d--live .p3d__step.is-active {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(-50%);
+  pointer-events: auto;
+  transition: opacity 0.35s ease, transform 0.35s ease, visibility 0s;
+}
+
+.p3d--live .p3d__progress {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: absolute;
+  right: 20px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.p3d__dot {
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s, transform 0.2s;
+}
+.p3d__dot.is-done { background: rgba(56, 189, 248, 0.45); border-color: rgba(56, 189, 248, 0.6); }
+.p3d__dot.is-active { background: var(--clr-accent); border-color: var(--clr-accent); transform: scale(1.3); }
+.p3d__dot:focus-visible { outline: 2px solid #fbbf24; outline-offset: 3px; }
+
+@media (max-width: 768px) {
+  .p3d--live .p3d__steps {
+    top: 40px;
+    left: 16px;
+    transform: none;
+    width: calc(100% - 32px);
+  }
+  .p3d--live .p3d__step {
+    transform: translateY(-12px);
+    padding: 16px 18px;
+  }
+  .p3d--live .p3d__step.is-active { transform: none; }
+  .p3d--live .p3d__step-head { margin-bottom: 6px; }
+  .p3d--live .p3d__icon { font-size: 1.5rem; }
+  .p3d--live .p3d__title { font-size: 0.98rem; margin-bottom: 4px; }
+  .p3d--live .p3d__text { font-size: 0.82rem; line-height: 1.55; }
+  .p3d--live .p3d__cta { margin-top: 10px; padding: 10px 20px; }
+  .p3d--live .p3d__progress {
+    flex-direction: row;
+    top: 14px;
+    right: auto;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .p3d__dot { width: 10px; height: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .p3d__step { transition: none !important; }
+}
