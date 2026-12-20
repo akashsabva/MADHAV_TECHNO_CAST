@@ -40,6 +40,8 @@
     var card = document.getElementById(b.getAttribute('data-print'));
     var oldTitle = document.title;
     document.title = card.querySelector('.mds-card__name').textContent + ' – Material Data Sheet – Madhav Techno Cast';
+    var d = document.getElementById('mds-print-date');
+    if (d) d.textContent = 'Issued: ' + new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     document.body.classList.add('mds-printing');
     card.classList.add('is-printing');
     window.print();
