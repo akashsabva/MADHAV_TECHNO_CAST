@@ -85,6 +85,9 @@
 
     item.addEventListener('mouseenter', () => {
       clearTimeout(closeTimer);
+      // Fit the menu into the space left below the navbar; its list scrolls if needed.
+      const spaceBelow = window.innerHeight - item.getBoundingClientRect().bottom - 24;
+      megaMenu.style.maxHeight = Math.max(200, spaceBelow) + 'px';
       megaMenu.style.opacity = '1';
       megaMenu.style.pointerEvents = 'auto';
       megaMenu.style.transform = 'translateX(-50%) translateY(0)';
@@ -113,11 +116,15 @@
   // Works for "/about.html", "/about" and "/" (GitHub Pages serves all of them).
   const pathParts = window.location.pathname.split('/');
   const pageName = (pathParts.pop() || 'index').replace(/\.html$/, '');
-  const inProductsFolder = ['products', 'data-sheets'].includes(pathParts.pop());
-  const PRODUCT_SECTION = ['products', 'ms-grades', 'periodic-table', 'material-data-sheets'];
-  const section = (inProductsFolder || PRODUCT_SECTION.includes(pageName)) ? 'products' : pageName;
+  const folder = pathParts.pop();
+  const RESOURCE_PAGES = ['ms-grades', 'periodic-table', 'material-data-sheets'];
+  const section = (folder === 'data-sheets' || RESOURCE_PAGES.includes(pageName)) ? 'resources'
+    : (folder === 'products' || pageName === 'products') ? 'products'
+    : pageName;
   document.querySelectorAll('.navbar__link, .navbar__mobile-link').forEach(link => {
-    const target = (link.getAttribute('href') || '').split('#')[0].split('/').pop().replace(/\.html$/, '');
+    // The Resources menu is a button, so it names its section in data-section.
+    const target = link.dataset.section
+      || (link.getAttribute('href') || '').split('#')[0].split('/').pop().replace(/\.html$/, '');
     link.classList.toggle('active', target === section);
   });
 

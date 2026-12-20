@@ -468,6 +468,14 @@ button {
   background: var(--clr-grey-1);
 }
 
+/* Group label in the mobile menu (e.g. "Resources"): looks like a link, isn't one */
+.navbar__mobile-heading {
+  display: block;
+  padding: 10px 14px;
+  color: var(--clr-text);
+  font-weight: 500;
+}
+
 /* ── HERO SECTION ─────────────────────────── */
 .hero {
   position: relative;
@@ -1880,7 +1888,13 @@ button {
   top: calc(100% + 8px);
   left: 50%;
   transform: translateX(-50%);
-  min-width: 480px;
+  min-width: 560px;
+  /* the navbar is sticky, so a menu taller than the screen can't be reached by
+     scrolling the page: cap it to the screen and let its content scroll instead.
+     js/main.js sets the exact space left below the navbar when the menu opens. */
+  max-height: calc(100vh - 140px);
+  display: flex;
+  flex-direction: column;
   background: var(--clr-white);
   border-radius: var(--border-radius-md);
   box-shadow: var(--shadow-lg);
@@ -1918,6 +1932,24 @@ button {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 24px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Single-column dropdown (Resources) */
+.mega-menu--compact {
+  min-width: 260px;
+}
+
+.mega-menu--compact .mega-menu__list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+button.navbar__link {
+  line-height: inherit;
 }
 
 .mega-menu__heading {
