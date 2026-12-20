@@ -263,7 +263,7 @@
   ============================================================ */
   // reCAPTCHA v2 site key from google.com/recaptcha/admin. Leave empty until the
   // key is created and reCAPTCHA is switched on for the template in EmailJS.
-  const RECAPTCHA_SITE_KEY = '';
+  const RECAPTCHA_SITE_KEY = '6LfSr0wuAAAAAEjyWVWiOF_A8qlwHiuwGHZUfURC';
   const MIN_FILL_MS = 4000;              // humans need a few seconds to fill the form
   const RATE_KEY = 'mtc_enquiry_times';  // per-browser submission log
   const RATE_GAP_MS = 60 * 1000;         // at least 1 minute between enquiries
@@ -347,7 +347,14 @@
       let captchaToken = '';
       if (RECAPTCHA_SITE_KEY) {
         captchaToken = (window.grecaptcha && captchaWidget !== null) ? window.grecaptcha.getResponse(captchaWidget) : '';
-        if (!captchaToken) { setStatus(formSuccess, 'Please tick "I\'m not a robot" before sending.', true); valid = false; }
+        if (!captchaToken) {
+          if (!window.grecaptcha || captchaWidget === null) {
+            setStatus(formSuccess, `The "I'm not a robot" check could not load. Please call or WhatsApp ${MTC_PHONE} or email ${MTC_EMAIL}.`, true);
+          } else {
+            setStatus(formSuccess, 'Please tick "I\'m not a robot" before sending.', true);
+          }
+          valid = false;
+        }
       }
       if (!valid) return;
 
