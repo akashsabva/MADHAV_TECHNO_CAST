@@ -73,6 +73,7 @@
   <link rel="stylesheet" href="css/phosphor/phosphor.css" />
   <link rel="preload" as="image" href="images/main-slider/casting-hero-1.webp" />
   <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/process-3d.css" />
 </head>
 <body>
 
@@ -295,24 +296,64 @@
       </div>
     </section>
 
-    <!-- PROCESS -->
-    <section class="section process" id="process" aria-labelledby="process-heading">
+    <!-- PROCESS (scroll-driven 3D; static step cards when 3D is not available) -->
+    <section class="section section--dark p3d" id="process" aria-labelledby="process-heading">
       <div class="container">
-        <div class="section__header">
-          <div class="section__tag">How We Work</div>
-          <h2 class="section__title" id="process-heading">Manufacturing Process</h2>
-          <p class="section__desc">From raw material to finished casting – every step controlled by qualified personnel.</p>
+        <div class="section__header section__header--center">
+          <div class="section__tag section__tag--light">How We Work</div>
+          <h2 class="section__title section__title--light" id="process-heading">How We Make Your Casting</h2>
+          <p class="section__desc p3d__desc">From steel scrap to a finished, inspected casting.<span class="p3d__hint"> Scroll to follow each step.</span></p>
         </div>
-        <div class="process__steps">
-          <div class="process__step"><div class="process__step-number">01</div><div class="process__step-icon-wrap"><i class="ph ph-cube-focus process__step-icon"></i></div><p class="process__step-title">Pattern Making</p><p class="process__step-desc">In-house and outsourced pattern shop with precise dimensional designs.</p></div>
-          <div class="process__connector"><i class="ph ph-arrow-right"></i></div>
-          <div class="process__step"><div class="process__step-number">02</div><div class="process__step-icon-wrap"><i class="ph ph-funnel process__step-icon"></i></div><p class="process__step-title">Moulding</p><p class="process__step-desc">CO₂, Sand Mullers, Silron, Sand Mixers &amp; Molasses moulding methods.</p></div>
-          <div class="process__connector"><i class="ph ph-arrow-right"></i></div>
-          <div class="process__step"><div class="process__step-number">03</div><div class="process__step-icon-wrap"><i class="ph ph-flame process__step-icon"></i></div><p class="process__step-title">Melting</p><p class="process__step-desc">Induction furnaces for precise melting and chemistry control.</p></div>
-          <div class="process__connector"><i class="ph ph-arrow-right"></i></div>
-          <div class="process__step"><div class="process__step-number">04</div><div class="process__step-icon-wrap"><i class="ph ph-flask process__step-icon"></i></div><p class="process__step-title">Pouring</p><p class="process__step-desc">Precision pouring with real-time temperature and composition monitoring.</p></div>
-          <div class="process__connector"><i class="ph ph-arrow-right"></i></div>
-          <div class="process__step"><div class="process__step-number">05</div><div class="process__step-icon-wrap"><i class="ph ph-sparkle process__step-icon"></i></div><p class="process__step-title">Finishing</p><p class="process__step-desc">Shot blasting, swing frame grinders &amp; 5MT hoist cranes for clean finish.</p></div>
+      </div>
+      <div class="p3d__track" id="p3d-track">
+        <div class="p3d__stage">
+          <canvas class="p3d__canvas" id="p3d-canvas" aria-hidden="true"></canvas>
+          <div class="container p3d__overlay">
+            <ol class="p3d__steps" id="p3d-steps">
+              <li class="p3d__step is-active">
+                <div class="p3d__step-head"><span class="p3d__num">01</span><i class="ph ph-recycle p3d__icon" aria-hidden="true"></i></div>
+                <h3 class="p3d__title">Scrap Charging</h3>
+                <p class="p3d__text">Selected steel scrap and alloying elements are weighed to the grade's recipe and charged into the furnace.</p>
+              </li>
+              <li class="p3d__step">
+                <div class="p3d__step-head"><span class="p3d__num">02</span><i class="ph ph-fire p3d__icon" aria-hidden="true"></i></div>
+                <h3 class="p3d__title">Induction Melting</h3>
+                <p class="p3d__text">The charge is melted in our induction furnace (20 kg to 1,000 kg) for clean, controlled heats.</p>
+              </li>
+              <li class="p3d__step">
+                <div class="p3d__step-head"><span class="p3d__num">03</span><i class="ph ph-test-tube p3d__icon" aria-hidden="true"></i></div>
+                <h3 class="p3d__title">Spectro Check</h3>
+                <p class="p3d__text">A sample from every heat is checked on our in-house spectrometer before tapping, so the chemistry matches the grade.</p>
+              </li>
+              <li class="p3d__step">
+                <div class="p3d__step-head"><span class="p3d__num">04</span><i class="ph ph-drop p3d__icon" aria-hidden="true"></i></div>
+                <h3 class="p3d__title">Tapping into the Ladle</h3>
+                <p class="p3d__text">Once chemistry and temperature are right, molten steel is tapped from the furnace into the ladle.</p>
+              </li>
+              <li class="p3d__step">
+                <div class="p3d__step-head"><span class="p3d__num">05</span><i class="ph ph-flask p3d__icon" aria-hidden="true"></i></div>
+                <h3 class="p3d__title">Pouring into CO&#8322; Sand Moulds</h3>
+                <p class="p3d__text">The ladle is carried to the mould and steel is poured into CO&#8322;-hardened sand moulds.</p>
+              </li>
+              <li class="p3d__step">
+                <div class="p3d__step-head"><span class="p3d__num">06</span><i class="ph ph-hammer p3d__icon" aria-hidden="true"></i></div>
+                <h3 class="p3d__title">Knock-out</h3>
+                <p class="p3d__text">After cooling, the mould is broken away and the sand is removed from the casting.</p>
+              </li>
+              <li class="p3d__step">
+                <div class="p3d__step-head"><span class="p3d__num">07</span><i class="ph ph-sparkle p3d__icon" aria-hidden="true"></i></div>
+                <h3 class="p3d__title">Fettling, Grinding &amp; Shot Blasting</h3>
+                <p class="p3d__text">Risers and gates are cut off, surfaces are ground, and shot blasting gives a clean, uniform finish.</p>
+              </li>
+              <li class="p3d__step">
+                <div class="p3d__step-head"><span class="p3d__num">08</span><i class="ph ph-seal-check p3d__icon" aria-hidden="true"></i></div>
+                <h3 class="p3d__title">Finished Casting</h3>
+                <p class="p3d__text">Heat treated where required, inspected and supplied with a test certificate (MTC). Single pieces from 20 kg to 1,000 kg.</p>
+                <a href="contact.html" class="btn btn--primary p3d__cta">Get a Quote <i class="ph ph-arrow-right" aria-hidden="true"></i></a>
+              </li>
+            </ol>
+          </div>
+          <div class="p3d__progress" id="p3d-progress" aria-label="Process steps"></div>
         </div>
       </div>
     </section>
@@ -459,6 +500,7 @@
   </div>
 
   <script src="js/main.js"></script>
+  <script type="module" src="js/process-3d.js"></script>
 </body>
 </html>
 
