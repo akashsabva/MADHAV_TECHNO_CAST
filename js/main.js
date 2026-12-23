@@ -460,3 +460,24 @@
   }
 
 })();
+
+/* Mobile: show a "swipe" note above tables that are wider than the screen */
+(function () {
+  const wraps = document.querySelectorAll('.spec-table-wrap, .tech-table-wrap');
+  if (!wraps.length) return;
+  function update() {
+    wraps.forEach(function (w) {
+      let hint = w.previousElementSibling;
+      if (!hint || !hint.classList.contains('table-swipe-hint')) {
+        hint = document.createElement('p');
+        hint.className = 'table-swipe-hint';
+        hint.setAttribute('aria-hidden', 'true');
+        hint.innerHTML = '<i class="ph ph-hand-swipe-right"></i> Swipe sideways to see all columns';
+        w.parentNode.insertBefore(hint, w);
+      }
+      hint.hidden = w.scrollWidth <= w.clientWidth + 2;
+    });
+  }
+  update();
+  window.addEventListener('resize', update);
+})();

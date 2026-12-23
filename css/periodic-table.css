@@ -449,3 +449,13 @@ button.pt-tile:hover { transform: translateY(-2px); box-shadow: var(--shadow-sm)
   .pt-el, .pt-tile, .pt-chip, .pt-ph { transition: none; }
   .pt-el:hover, button.pt-tile:hover { transform: none; }
 }
+
+/* ── Mobile: chips wrap, readable numbers, bigger tap targets ── */
+@media (max-width: 640px) {
+  .pt-toolbar:not(.mds-chips) { flex-wrap: wrap; overflow: visible; margin: 0 0 14px; padding: 0; }
+  .pt-chip { min-height: 36px; font-size: 0.82rem; }
+  .pt-grid { --pt-cell-h: 50px; min-width: 760px; }
+  .pt-el .pt-sym { font-size: 1.05rem; }
+  .pt-el .pt-z { font-size: 0.62rem; }
+  .pt-ph { font-size: 0.58rem; }
+}

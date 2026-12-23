@@ -34,7 +34,33 @@
   });
   search.addEventListener('input', apply);
 
+  // Mobile: a button in each card shows or hides its tables (CSS hides them only on small screens)
+  list.classList.add('mds-js');
+  function setOpen(card, open) {
+    card.classList.toggle('is-open', open);
+    var btn = card.querySelector('.mds-toggle');
+    btn.setAttribute('aria-expanded', String(open));
+    btn.querySelector('span').textContent = open ? 'Hide details' : 'Show composition & properties';
+  }
+  cards.forEach(function (c) {
+    var body = c.querySelector('.mds-card__body');
+    if (!body) return;
+    body.id = c.id + '-body';
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mds-toggle';
+    btn.setAttribute('aria-controls', body.id);
+    btn.innerHTML = '<span></span> <i class="ph ph-caret-down" aria-hidden="true"></i>';
+    body.parentNode.insertBefore(btn, body.nextSibling);
+    btn.addEventListener('click', function () { setOpen(c, !c.classList.contains('is-open')); });
+    setOpen(c, false);
+  });
+
   // A shared link like material-data-sheets.html#astm-a216-wcb opens that grade even if filtered
   var h = location.hash.slice(1);
-  if (h && document.getElementById(h)) { search.value = ''; apply(); }
+  if (h && document.getElementById(h)) {
+    search.value = ''; apply();
+    var t = document.getElementById(h);
+    if (t.classList.contains('mds-card')) setOpen(t, true);
+  }
 })();

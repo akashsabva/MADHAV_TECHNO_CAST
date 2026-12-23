@@ -3202,3 +3202,51 @@ button.navbar__link {
 .form__captcha:empty { display: none; }
 .form__captcha { margin: 4px 0 16px; }
 .spec-table td.nw { white-space: nowrap; }
+
+/* ═══════════════════════════════════════
+   MOBILE FIXES — tables, contact page
+   ═══════════════════════════════════════ */
+.table-swipe-hint { display: none; }
+
+@media (max-width: 640px) {
+  /* Spec tables: tighter cells, grade column stays visible while swiping */
+  .spec-table { min-width: 0; font-size: 0.82rem; }
+  .spec-table th, .spec-table td { padding: 9px 10px; }
+  .spec-table th { font-size: 0.75rem; letter-spacing: 0.02em; line-height: 1.35; }
+  .spec-table th:first-child,
+  .spec-table td:first-child { position: sticky; left: 0; z-index: 1; white-space: nowrap; }
+  .spec-table thead th:first-child { background: var(--clr-primary); }
+  .spec-table tbody td:first-child { background: var(--clr-white); font-weight: 600; box-shadow: 3px 0 6px -3px rgba(0,0,0,0.18); }
+  .spec-table tbody tr:nth-child(even) td:first-child { background: var(--clr-grey-1); }
+
+  .tech-table-wrap .tech-table { min-width: 0; font-size: 0.82rem; }
+  .tech-table-wrap .tech-table th,
+  .tech-table-wrap .tech-table td { padding: 10px 10px; }
+  .tech-table-wrap .tech-table th { font-size: 0.75rem; }
+  .tech-table-wrap .tech-table th:first-child,
+  .tech-table-wrap .tech-table td:first-child { position: sticky; left: 0; white-space: nowrap; }
+  .tech-table-wrap .tech-table th:first-child { z-index: 11; }
+  .tech-table-wrap .tech-table td:first-child { z-index: 1; background: #fff; box-shadow: 3px 0 6px -3px rgba(0,0,0,0.18); }
+
+  /* "Swipe" note, added by main.js above tables that are wider than the screen */
+  .table-swipe-hint {
+    display: flex; align-items: center; gap: 6px;
+    margin: 0 0 8px; font-size: 0.8rem; color: var(--clr-text-muted);
+  }
+  .table-swipe-hint i { font-size: 1.05rem; color: var(--clr-primary); }
+
+  .product-card__tag { font-size: 0.78rem; }
+
+  /* Contact page: nothing wider than the screen */
+  .contact-page__grid { grid-template-columns: minmax(0, 1fr); }
+  .contact-page__grid > * { min-width: 0; }
+  .contact-card__value { overflow-wrap: anywhere; }
+}
+
+/* reCAPTCHA box is a fixed 304px wide: shrink it on small phones */
+@media (max-width: 400px) {
+  #contact-captcha { transform: scale(0.86); transform-origin: 0 0; height: 68px; }
+}
+@media (max-width: 340px) {
+  #contact-captcha { transform: scale(0.74); height: 58px; }
+}

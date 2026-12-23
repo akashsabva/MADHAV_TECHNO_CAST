@@ -133,3 +133,36 @@ h2.mds-label { font-family: inherit; line-height: 1.4; }
   body.mds-printing .mds-print-disclaimer { display: block !important; }
   body.mds-printing, body.mds-printing .mds-letterhead, body.mds-printing .mds-promo { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* ── Mobile: easier to read, shorter list ── */
+.mds-toggle { display: none; }
+@media screen and (max-width: 640px) {
+  .mds-card__fam { font-size: 0.76rem; }
+  .mds-card__std { font-size: 0.86rem; }
+  .mds-label { font-size: 0.74rem; }
+  .mds-table { font-size: 0.9rem; }
+  .mds-table th, .mds-table td { padding: 7px 8px; }
+  .mds-text, .mds-eq { font-size: 0.9rem; }
+  .mds-note { font-size: 0.86rem; }
+  .mds-ref { font-size: 0.8rem; }
+  .mds-print { min-height: 40px; padding: 8px 14px; font-size: 0.85rem; }
+  .mds-card__foot { font-size: 0.9rem; }
+  .mds-card__foot a { padding: 6px 0; }
+
+  /* filter chips wrap instead of hiding off-screen */
+  .pt-toolbar.mds-chips { flex-wrap: wrap; overflow: visible; margin: 0 0 22px; padding: 0; }
+  .mds-chips .pt-chip { min-height: 38px; font-size: 0.85rem; }
+
+  /* list page: each card starts closed; one tap shows the full data */
+  .mds-list.mds-js .mds-card:not(.is-open) .mds-card__body { display: none; }
+  .mds-list.mds-js .mds-toggle {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    width: calc(100% - 28px); margin: 4px 14px 12px; min-height: 44px;
+    border: 1px solid var(--clr-primary); border-radius: 50px; background: var(--clr-white);
+    font-family: var(--font-main); font-size: 0.9rem; font-weight: 600; color: var(--clr-primary); cursor: pointer;
+  }
+  .mds-list.mds-js .mds-card.is-open .mds-toggle { background: var(--clr-grey-1); }
+  .mds-toggle i { transition: transform 0.2s; }
+  .mds-card.is-open .mds-toggle i { transform: rotate(180deg); }
+  .mds-toggle:focus-visible { outline: 3px solid var(--clr-accent); outline-offset: 2px; }
+}
