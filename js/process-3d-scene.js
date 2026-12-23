@@ -251,6 +251,7 @@ export async function createScene(THREE, canvas, options = {}) {
   const HEAD = /* glsl */`
     uniform sampler2D tD; uniform vec4 uD; uniform vec3 uSC; uniform vec3 uSA; uniform float uTime;
     uniform mat3 normalMatrix; varying vec3 vP; varying vec3 vN; varying float vE;
+    float sq(float x){ return x*x; }
     ${GLSL_HEAT}`;
   function pbr(o) {
     const m = new THREE.MeshStandardMaterial({
@@ -1087,7 +1088,8 @@ export async function createScene(THREE, canvas, options = {}) {
     const cv = document.createElement('canvas'); cv.width = 256; cv.height = 128;
     const g = cv.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 256, 128);
     g.fillStyle = '#fff'; g.font = '900 78px Montserrat, Arial Black, Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.filter = 'blur(2px)'; g.fillText('MTC', 128, 68);
+    // the letters are drawn outside the canvas and only their soft shadow falls on it (Safari has no canvas filter)
+    g.shadowColor = '#fff'; g.shadowBlur = 4; g.shadowOffsetX = 400; g.fillText('MTC', 128 - 400, 68);
     const t = new THREE.CanvasTexture(cv); t.anisotropy = 4; cu.uMark.value = t;
   }
   const castBody = /* glsl */`
@@ -1100,7 +1102,6 @@ export async function createScene(THREE, canvas, options = {}) {
     key: 'cast', c: 0xffffff, m: 1, r: 0.6, t: 'cast', s: 3.6, b: 0.5, g: 0.0, u: cu,
     head: 'uniform float uClean; uniform vec3 uGround, uCut; uniform sampler2D uMark; float cl, gr;',
     body: /* glsl */`${castBody}
-      float ang = atan(vP.z, vP.x);
       cl = smoothstep(-.05, .05, uClean - (.43 - vP.y)/.68 + (texture2D(tD, vP.xy*1.7 + vP.z).a - .5)*.30);
       vec2 e = vec2(abs(vP.x) - .4125, vP.y);
       float side = vP.x > 0. ? uGround.x : uGround.y;
@@ -1109,8 +1110,8 @@ export async function createScene(THREE, canvas, options = {}) {
       float brush = texture2D(tD, vec2(vP.y*9., (vP.x + vP.z)*.6)).b;
       diffuseColor.rgb = mix(mix(scale, blast, cl), vec3(.52, .53, .54)*mix(.7, 1.2, brush), gr*(1. - cl*.85));
       rough = mix(mix(.28, .06, cl), -.26 + .22*brush, gr*(1. - cl*.85));
-      float band = exp(-pow((-vP.z - .245)/.02, 2.))*step(abs(abs(vP.x) - .4125), .075);
-      glow = heat((vP.x > 0. ? uCut.x : uCut.y)*band*.80) + heat(uCut.z*exp(-pow((vP.x + .455)/.018, 2.))*smoothstep(.12, .05, length(vP.yz - vec2(0., .172)))*.8);
+      float band = exp(-sq((vP.z + .245)/.02))*step(abs(abs(vP.x) - .4125), .075);
+      glow = heat((vP.x > 0. ? uCut.x : uCut.y)*band*.80) + heat(uCut.z*exp(-sq((vP.x + .455)/.018))*smoothstep(.12, .05, length(vP.yz - vec2(0., .172)))*.8);
       diffuseColor.rgb *= 1. - .85*smoothstep(0., .25, glow.r);`,
     metal: 'metalnessFactor = mix(mix(.35, .80, cl), .95, gr*(1. - cl*.7));',
     bump: /* glsl */`
@@ -1125,8 +1126,8 @@ export async function createScene(THREE, canvas, options = {}) {
     key: 'rough', c: 0xffffff, m: 1, r: 0.88, t: 'cast', s: 3.6, b: 0.65, g: 0.0, u: cu, head: 'uniform vec3 uCut;',
     body: /* glsl */`${castBody}
       diffuseColor.rgb = scale;
-      float cut = exp(-pow((vP.y - .25)/.016, 2.))*step(abs(abs(vP.x) - .4125), .1);
-      glow = heat((vP.x > 0. ? uCut.x : uCut.y)*cut*.92) + heat(uCut.z*exp(-pow((vP.x + .462)/.02, 2.))*step(vP.y, 0.)*.9);
+      float cut = exp(-sq((vP.y - .25)/.016))*step(abs(abs(vP.x) - .4125), .1);
+      glow = heat((vP.x > 0. ? uCut.x : uCut.y)*cut*.92) + heat(uCut.z*exp(-sq((vP.x + .462)/.02))*step(vP.y, 0.)*.9);
       diffuseColor.rgb *= 1. - .85*smoothstep(0., .25, glow.r);`,
     metal: 'metalnessFactor = .35;',
   });
@@ -1435,7 +1436,7 @@ export async function createScene(THREE, canvas, options = {}) {
   const spin = { value: 0 };
   const CONTACT = { u: { uSpin: spin }, head: 'uniform float uSpin;', body: /* glsl */`{ float cs = cos(uSpin), sn = sin(uSpin); vec2 q = vec2(cs*vP.x - sn*vP.z, sn*vP.x + cs*vP.z);
       float a = length(max(abs(vec2(abs(q.x) - .4125, q.y)) - vec2(.022, .015), 0.)), w = length(q*vec2(1., 1.7));
-      float dark = max(max(.96*exp(-a*30.), .62*exp(-a*9.)), .50*exp(-w*w*7.)) * step(.40, vP.y);
+      float dark = max(max(.97*exp(-a*17.), .60*exp(-a*6.5)), .55*exp(-w*w*6.)) * step(.40, vP.y);
       occ = 1. - dark; }` };
 
   await pause();
@@ -1812,7 +1813,7 @@ export async function createScene(THREE, canvas, options = {}) {
     vertexShader: VS_QUAD,
     fragmentShader: /* glsl */`
       uniform sampler2D tSrc; uniform vec2 uPx; uniform float uFirst; varying vec2 vUv;
-      vec3 s(float x, float y){ return min(texture2D(tSrc, vUv + vec2(x, y)*uPx).rgb, vec3(30.)); }
+      vec3 s(float x, float y){ vec3 c = min(texture2D(tSrc, vUv + vec2(x, y)*uPx).rgb, vec3(30.)); return any(isnan(c)) ? vec3(0.) : c; }
       float w(vec3 c){ return 1. / (1. + max(c.r, max(c.g, c.b))); }
       void main(){
         vec3 a = s(-2., 2.), b = s(0., 2.), c = s(2., 2.), d = s(-2., 0.), e = s(0., 0.), f = s(2., 0.), g = s(-2., -2.), h = s(0., -2.), i = s(2., -2.);
@@ -1912,6 +1913,7 @@ export async function createScene(THREE, canvas, options = {}) {
   }
   function setTier(n) {
     tier = clamp(n, 0, TIERS.length - 1); q = TIERS[tier];
+    key.shadow.normalBias = 7.4 / q.shadow;          // a little more than one shadow pixel
     if (key.shadow.mapSize.x !== q.shadow) { key.shadow.mapSize.set(q.shadow, q.shadow); key.shadow.map?.dispose(); key.shadow.map = null; }
     for (const m of effects) m.geometry.instanceCount = Math.max(6, Math.round(m.userData.n * q.fx));
     if (W) resize(W, H, safe);
