@@ -122,9 +122,9 @@ const VS_QUAD = 'varying vec2 vUv; void main(){ vUv = position.xy * .5 + .5; gl_
 
 /* quality levels, from slow phones to desktop graphics cards */
 const TIERS = [
-  { dpr: 1.0, pixels: 0.50e6, samples: 0, shadow: 512, mips: 4, fx: 0.4 },
-  { dpr: 1.35, pixels: 0.95e6, samples: 0, shadow: 1024, mips: 4, fx: 0.6 },
-  { dpr: 1.75, pixels: 1.80e6, samples: 4, shadow: 1024, mips: 5, fx: 0.85 },
+  { dpr: 1.25, pixels: 0.50e6, samples: 0, shadow: 512, mips: 4, fx: 0.4 },
+  { dpr: 1.6, pixels: 0.95e6, samples: 4, shadow: 1024, mips: 4, fx: 0.65 },
+  { dpr: 2.0, pixels: 1.80e6, samples: 4, shadow: 1024, mips: 5, fx: 0.85 },
   { dpr: 2.0, pixels: 3.30e6, samples: 4, shadow: 2048, mips: 5, fx: 1 },
 ];
 
@@ -143,6 +143,8 @@ export async function createScene(THREE, canvas, options = {}) {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.localClippingEnabled = true;
   renderer.info.autoReset = false;
+  let broken = false;                              // set when this device cannot run one of the shaders
+  renderer.debug.onShaderError = () => { broken = true; };
 
   const scene = new THREE.Scene();
   const HAZE = new THREE.Color(0x101c30);
@@ -159,6 +161,7 @@ export async function createScene(THREE, canvas, options = {}) {
   quad.frustumCulled = false;
   const quadScene = new THREE.Scene();
   quadScene.add(quad);
+  const early = async (material, target) => { quad.material = material; renderer.setRenderTarget(target); try { await renderer.compileAsync(quadScene, quadCam); } catch (e) { /* compiled on first use instead */ } renderer.setRenderTarget(null); };
   const pass = (material, target) => { quad.material = material; renderer.setRenderTarget(target); renderer.render(quadScene, quadCam); };
 
   /* ══ surface textures, drawn once by the graphics card ═══
@@ -225,6 +228,8 @@ export async function createScene(THREE, canvas, options = {}) {
           gl_FragColor = vec4(clamp(n*.5 + .5, 0., 1.), clamp(s.y, 0., 1.), clamp((s.z - .5)*1.6 + .5, 0., 1.));
         }`,
     });
+    const probe = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false });
+    await early(bake, probe); probe.dispose();
     const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     ['cast', 'sand', 'floor', 'metal', 'rust'].forEach((name, i) => {
       const rt = new THREE.WebGLRenderTarget(512, 512, {
@@ -251,6 +256,7 @@ export async function createScene(THREE, canvas, options = {}) {
     const m = new THREE.MeshStandardMaterial({
       color: o.c ?? 0xffffff, metalness: o.m ?? 0, roughness: o.r ?? 0.8,
       side: o.side ?? THREE.FrontSide, envMapIntensity: o.env ?? 1, clippingPlanes: o.clip ?? null,
+      polygonOffset: !!o.push, polygonOffsetFactor: o.push ?? 0, polygonOffsetUnits: o.push ?? 0,
     });
     const u = {
       tD: { value: TEX[o.t ?? 'metal'] },
@@ -274,7 +280,7 @@ export async function createScene(THREE, canvas, options = {}) {
           vec4 td = tx*tw.x + ty*tw.y + tz*tw.z;
           float stain = max(smoothstep(uSA.y, uSA.z, td.a), smoothstep(.10, .24, vE*(.55 + td.b*.7) + (td.a - .5)*.22)*step(.02, vE)) * uSA.x, rough = 0.;
           diffuseColor.rgb = mix(diffuseColor.rgb, uSC, stain) * mix(1. - uD.z, 1. + uD.z, td.b);
-          vec3 glow = vec3(0.);
+          vec3 glow = vec3(0.); float occ = 1.;
           ${o.body ?? ''}`)
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(roughness + rough + stain*.25 + (.5 - td.b)*uD.w, .06, 1.);')
         .replace('#include <metalnessmap_fragment>', `float metalnessFactor = metalness * (1. - stain*.7);\n${o.metal ?? ''}`)
@@ -284,14 +290,16 @@ export async function createScene(THREE, canvas, options = {}) {
             pert *= uD.y;
             ${o.bump ?? ''}
             normal = normalize(normal + normalMatrix * pert); }`)
-        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += glow;');
+        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += glow;')
+        .replace('#include <opaque_fragment>', 'outgoingLight *= occ;\n#include <opaque_fragment>');
     };
     m.customProgramCacheKey = () => `p3d-${o.key ?? ''}`;
     return m;
   }
 
-  /* refractory that glows when metal is near it */
-  const HOT = { key: 'hot', head: 'uniform float uHeat; uniform vec4 uHot;' };
+  /* refractory that glows when metal is near it (push: triangles seen edge-on
+     are drawn a little deeper, so no bright pixel shows through the wall) */
+  const HOT = { head: 'uniform float uHeat;', push: 2 };
   const M = {
     frame: pbr({ c: 0x2a527d, m: 0.15, r: 0.46, t: 'metal', s: 1.3, b: 0.4, g: 0.22, sc: 0x3a2e29, sa: 0.8, s0: 0.80, s1: 0.93 }),
     yellow: pbr({ c: 0xd1920f, m: 0.1, r: 0.48, t: 'metal', s: 1.2, b: 0.4, g: 0.22, sc: 0x3f3027, sa: 0.8, s0: 0.80, s1: 0.94 }),
@@ -486,7 +494,7 @@ export async function createScene(THREE, canvas, options = {}) {
       float lane = smoothstep(.062, .054, abs(vP.z - 1.95)) * smoothstep(.70, .52, td.a + (t2.b - .5)*.5);
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.62, .40, .04), lane*.8);
       for (int i = 0; i < 4; i++){ vec2 d = max(abs(vP.xz - uAO[i].xy) - uAO[i].zw, 0.); diffuseColor.rgb *= 1. - .62*exp(-length(d)*5.5); }
-      rough = (t2.b - .5)*.25 - lane*.15;`,
+      rough = (t2.a - .5)*.25 - lane*.15;`,
   });
   {
     const g = new THREE.PlaneGeometry(58, 15);
@@ -664,11 +672,11 @@ export async function createScene(THREE, canvas, options = {}) {
   body.position.set(-LIP[0], -LIP[1], 0);
   tilt.add(body); furnace.add(tilt); scene.add(furnace);
   const fHeat = { value: 0 };
-  const hotRef = pbr({ ...HOT, c: 0x968d80, r: 0.95, t: 'sand', s: 1.6, b: 0.7, g: 0.4, sc: 0x2f2a27, sa: 0.75, s0: 0.42, s1: 0.75, side: THREE.DoubleSide,
-    u: { uHeat: fHeat, uHot: { value: new THREE.Vector4(0, 0, 0, 0) } },
+  const hotRef = pbr({ ...HOT, key: 'refractory', c: 0x968d80, r: 0.95, t: 'sand', s: 1.6, b: 0.7, g: 0.4, sc: 0x2f2a27, sa: 0.75, s0: 0.42, s1: 0.75, side: THREE.DoubleSide,
+    u: { uHeat: fHeat },
     body: 'float rad = length(vP.xz); float hh = max(smoothstep(.56, .40, rad), smoothstep(.13, .07, abs(vP.z))*step(.3, vP.x)*smoothstep(1.72, 1.64, vP.y)); glow = heat(uHeat*hh*(.42 + .24*td.b)) * smoothstep(0., .25, uHeat*hh);' });
-  const crucible = pbr({ ...HOT, c: 0x6d655c, r: 0.95, t: 'sand', s: 1.6, b: 0.8, g: 0.45, sc: 0x1c1a19, sa: 0.8, s0: 0.35, s1: 0.7, side: THREE.DoubleSide,
-    u: { uHeat: fHeat, uHot: { value: new THREE.Vector4(0, 0, 0, 0) } },
+  const crucible = pbr({ ...HOT, key: 'crucible', c: 0x6d655c, r: 0.95, t: 'sand', s: 1.6, b: 0.8, g: 0.45, sc: 0x1c1a19, sa: 0.8, s0: 0.35, s1: 0.7, side: THREE.DoubleSide,
+    u: { uHeat: fHeat },
     body: 'diffuseColor.rgb *= mix(.25, 1., smoothstep(.9, 1.65, vP.y)); glow = heat(uHeat*(.34 + .20*td.b + .20*smoothstep(1.7, 1.25, vP.y))) * smoothstep(0., .2, uHeat);' });
   {
     const s = new Bag();
@@ -790,6 +798,8 @@ export async function createScene(THREE, canvas, options = {}) {
     scene.add(magnet);
   }
 
+  await pause();
+
   /* ══ overhead crane ══════════════════════════════════════ */
   const crane = new THREE.Group(), hook = new THREE.Group();
   const ropes = [];
@@ -814,6 +824,8 @@ export async function createScene(THREE, canvas, options = {}) {
     scene.add(hook);
   }
 
+  await pause();
+
   /* ══ ladle ═══════════════════════════════════════════════ */
   const ladle = new THREE.Group(), pot = new THREE.Group(), LADLELIP = [0.545, 0.385];
   const lHeat = { value: 0 };
@@ -830,7 +842,7 @@ export async function createScene(THREE, canvas, options = {}) {
       return g;
     };
     const shell = pbr({ c: 0x3d3a39, m: 0.6, r: 0.6, t: 'rust', s: 1.8, b: 0.6, g: 0.45, sc: 0x4c3326, sa: 0.6, s0: 0.45, s1: 0.75 });
-    const lining = pbr({ ...HOT, c: 0x8f8578, r: 0.95, t: 'sand', s: 1.8, b: 0.75, g: 0.4, sc: 0x2a2522, sa: 0.8, s0: 0.38, s1: 0.7, side: THREE.DoubleSide, u: { uHeat: lHeat, uHot: { value: new THREE.Vector4() } },
+    const lining = pbr({ ...HOT, key: 'lining', c: 0x8f8578, r: 0.95, t: 'sand', s: 1.8, b: 0.75, g: 0.4, sc: 0x2a2522, sa: 0.8, s0: 0.38, s1: 0.7, side: THREE.DoubleSide, u: { uHeat: lHeat },
       body: 'float lr = length(vP.xz); float hh = smoothstep(.47, .37, lr)*.9 + .1; glow = heat(uHeat*hh*(.56 + .26*td.b)) * smoothstep(0., .25, uHeat*hh);' });
     const b = new Bag();
     b.add(shell, lip(lathe([[0, -0.50], [0.33, -0.50], [0.372, -0.492], [0.39, -0.47], [0.395, -0.44], [0.41, -0.3], [0.425, -0.1], [0.44, 0.1], [0.452, 0.27], [0.457, 0.35], [0.470, 0.352], [0.484, 0.356], [0.488, 0.366], [0.484, 0.378], [0.470, 0.383], [0.44, 0.384]], 84)));
@@ -901,7 +913,7 @@ export async function createScene(THREE, canvas, options = {}) {
         uniform vec3 uTint; varying vec3 vQ;
         ${GLSL_HEAT}
         void main(){
-          float s = (1. - vQ.y*vQ.y)*smoothstep(0., .35, vQ.x)*smoothstep(1.02, .85, vQ.x);
+          float s = max(1. - vQ.y*vQ.y, 0.)*smoothstep(0., .35, vQ.x)*smoothstep(1.02, .85, vQ.x);
           vec3 c = uTint.b > 0. ? uTint : heat(.56 + .40*vQ.z)*.95;
           gl_FragColor = vec4(c*s*smoothstep(0., .25, vQ.z), 1.);
           #include <tonemapping_fragment>
@@ -994,6 +1006,8 @@ export async function createScene(THREE, canvas, options = {}) {
     spoon.visible = false;
     scene.add(spoon);
   }
+
+  await pause();
 
   /* ══ laboratory: spectrometer ════════════════════════════ */
   const lab = new THREE.Group(); lab.position.x = LX; scene.add(lab);
@@ -1116,15 +1130,55 @@ export async function createScene(THREE, canvas, options = {}) {
       diffuseColor.rgb *= 1. - .85*smoothstep(0., .25, glow.r);`,
     metal: 'metalnessFactor = .35;',
   });
+  /* The body is a mesh of small squares, which leaves round edges slightly
+     toothed. Each flange therefore gets its own ring-shaped skin, laid a
+     hair above the body along the rim, both faces and the bore edge. */
+  function rims(f, r, seg) {
+    const prof = (R, B) => {
+      const p = [[R * 0.80, -0.0265], [R * 0.82, -0.030], [R - r - 0.012, -0.030], [R - r - 0.002, -0.030]];
+      for (let i = 0; i <= 6; i++) { const a = -Math.PI / 2 + i / 6 * Math.PI / 2; p.push([R - r + r * Math.cos(a), -0.030 + r + r * Math.sin(a)]); }
+      for (let i = 0; i <= 6; i++) { const a = i / 6 * Math.PI / 2; p.push([R - r + r * Math.cos(a), 0.030 - r + r * Math.sin(a)]); }
+      p.push([R - r - 0.002, 0.030], [R - r - 0.012, 0.030], [B + 0.026, 0.030], [B + 0.012, 0.030], [B + 0.007, 0.0295], [B + 0.004, 0.028], [B + 0.0015, 0.025], [B + 0.0003, 0.021], [B, 0.016], [B, 0.004], [B + 0.004, 0.001]);
+      return p;
+    };
+    const P = [], N = [], I = [], e = 0.0008, at = [
+      (q, a, c, s) => [0.4125 + a, q * c, q * s], (q, a, c, s) => [-0.4125 - a, q * c, q * s], (q, a, c, s) => [q * c, 0.375 + a, q * s]];
+    at.forEach((to, k) => {
+      const p = prof(k < 2 ? 0.235 : 0.222, k < 2 ? 0.100 : 0.098), m = p.length, base = P.length / 3;
+      for (let i = 0; i <= seg; i++) p.forEach(([q, a], j) => {
+        const w = i / seg * TAU, v = to(q, a, Math.cos(w), Math.sin(w)), end = j === 0 || j === m - 1;
+        let g;
+        for (let n = 0; n < 3; n++) {
+          const [x, y, z] = v;
+          g = [f(x + e, y, z) - f(x - e, y, z), f(x, y + e, z) - f(x, y - e, z), f(x, y, z + e) - f(x, y, z - e)];
+          const l = Math.hypot(...g) || 1; g = g.map((u) => u / l);
+          if (n < 2) { const d = clamp(f(x, y, z) - (end ? -0.003 : 0.0008), -0.01, 0.01); for (let u = 0; u < 3; u++) v[u] -= g[u] * d; }
+        }
+        P.push(...v); N.push(...g);
+      });
+      for (let i = 0; i < seg; i++) for (let j = 0; j < m - 1; j++) {
+        const o = base + i * m + j, q = [o, o + m, o + m + 1, o + 1];
+        if (k === 0) I.push(q[0], q[1], q[2], q[0], q[2], q[3]); else I.push(q[0], q[2], q[1], q[0], q[3], q[2]);
+      }
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(N), 3));
+    g.setIndex(I);
+    return g;
+  }
+  const still = new THREE.Matrix4();
+  const withRims = (g, f, r, seg) => merge([[g, still], [rims(f, r, seg), still]]);
+
   const castGeo = await skin(sdBody, [-0.47, -0.25, -0.25], [0.47, 0.43, 0.25], tier > 1 ? 0.0105 : 0.0125);
-  const castSmall = await skin((x, y, z) => sdBody(x, y, z, 0.024), [-0.48, -0.26, -0.26], [0.48, 0.44, 0.26], 0.0175);
+  const castFine = withRims(castGeo, sdBody, 0.014, tier > 1 ? 112 : 88);
   const gateGeo = await skin(sdGate, [-0.88, -0.24, -0.12], [-0.42, 0.61, 0.12], 0.0115);
   const riserGeo = lathe([[0.050, 0.205], [0.0455, 0.238], [0.045, 0.262], [0.050, 0.280], [0.066, 0.292], [0.079, 0.302], [0.083, 0.318], [0.083, 0.498], [0.079, 0.510], [0.066, 0.512], [0.045, 0.500], [0.02, 0.482], [0, 0.476]], 48);
   const stubGeo = lathe([[0.054, 0.200], [0.048, 0.236], [0.046, 0.250], [0.043, 0.253], [0, 0.254]], 36);
   const risers = [], stubs = [];
   let gateMesh;
   {
-    const body = new THREE.Mesh(castGeo, castMat);
+    const body = new THREE.Mesh(castFine, castMat);
     body.castShadow = body.receiveShadow = true;
     casting.add(body);
     rough.rotation.x = -Math.PI / 2;                 // mould frame inside the upright frame
@@ -1175,7 +1229,7 @@ export async function createScene(THREE, canvas, options = {}) {
     const head = /* glsl */`${GLSL_SDF}
       uniform float uLevel, uSolid, uRip; uniform vec3 uCam; float cav, metalIn;
       float sdAll(vec3 p){ return smin2(sdBody(vec3(p.x, p.z, -p.y)), min(sdGate(p), sdRisers(p)), .022); }
-      vec3 molten(vec3 p){ float r = texture2D(tD, p.xz*2.2 + uTime*vec2(.05, .03)).b; return heat(.78 + .22*r); }
+      vec3 molten(vec3 p){ float r = texture2D(tD, p.xz*2.2 + uTime*vec2(.05, .03)).b; return heat(.70 + .25*r); }
       vec3 inside(vec3 ro, vec3 rd){
         float t = .003, tl = rd.y < -.001 ? (uLevel - ro.y)/rd.y : 1e3; if (tl < 0.) tl = 1e3;
         for (int i = 0; i < STEPS; i++){ float d = -sdAll(ro + rd*t); if (d < .0012 || t > tl) break; t += max(d*.92, .0025); }
@@ -1208,7 +1262,7 @@ export async function createScene(THREE, canvas, options = {}) {
           float dep = -d, thick = dR < 0. ? .083 : dG < 0. ? .040 : .030;
           float T = 1. - uSolid*clamp(1.42 - dep*11. - thick*2.4, .35, 1.3);
           float rip = texture2D(tD, P.xy*1.3 + uTime*vec2(.03, -.06)*(1. - uSolid)).b;
-          inC = heat(T*(.80 + .20*rip)*smoothstep(-.006, .010, dep + .003));
+          inC = heat(T*(.70 + .24*rip)*smoothstep(-.006, .010, dep + .003));
           metalIn = cav*smoothstep(.42, .16, T);
         } else inC = inside(P, normalize(P - uCam));
         glow = inC*cav*(1. - metalIn*.9);
@@ -1352,6 +1406,8 @@ export async function createScene(THREE, canvas, options = {}) {
     torch.visible = false; scene.add(torch);
   }
 
+  await pause();
+
   /* ══ swing-frame grinder ═════════════════════════════════ */
   const grinder = new THREE.Group(), wheel = new THREE.Group();
   {
@@ -1379,7 +1435,10 @@ export async function createScene(THREE, canvas, options = {}) {
   const spin = { value: 0 };
   const CONTACT = { u: { uSpin: spin }, head: 'uniform float uSpin;', body: /* glsl */`{ float cs = cos(uSpin), sn = sin(uSpin); vec2 q = vec2(cs*vP.x - sn*vP.z, sn*vP.x + cs*vP.z);
       float a = length(max(abs(vec2(abs(q.x) - .4125, q.y)) - vec2(.022, .015), 0.)), w = length(q*vec2(1., 1.7));
-      diffuseColor.rgb *= 1. - step(.40, vP.y)*max(.80*exp(-a*17.), .45*exp(-w*w*9.)); }` };
+      float dark = max(max(.96*exp(-a*30.), .62*exp(-a*9.)), .50*exp(-w*w*7.)) * step(.40, vP.y);
+      occ = 1. - dark; }` };
+
+  await pause();
 
   /* ══ shot-blast chamber ══════════════════════════════════ */
   const chamber = new THREE.Group(); chamber.position.x = BX; scene.add(chamber);
@@ -1403,6 +1462,8 @@ export async function createScene(THREE, canvas, options = {}) {
     t.build(table);
   }
 
+  await pause();
+
   /* ══ finished-goods bay ══════════════════════════════════ */
   const plinth = new THREE.Group(); plinth.position.x = FX; scene.add(plinth);
   const readyMat = pbr({ c: 0x9fa1a4, m: 0.80, r: 0.66, t: 'cast', s: 3.6, b: 0.4, g: 0.14 });
@@ -1419,7 +1480,7 @@ export async function createScene(THREE, canvas, options = {}) {
       for (const u of [-0.53, 0, 0.53]) for (const v of [-0.42, 0, 0.42]) w.add(wood, rbox(0.12, 0.08, 0.09, 0.004), at(u, 0.062, v), [0, ry, 0]);
     }
     w.build(plinth);
-    for (const [x, z, a] of [[-2.0, -2.72, 0.2], [-1.86, -2.22, 0.05], [2.08, -2.62, -0.08]]) { const m = new THREE.Mesh(castSmall, readyMat); m.position.set(x, 0.148 + 0.235, z); m.rotation.y = a; m.castShadow = m.receiveShadow = true; plinth.add(m); }
+    for (const [x, z, a] of [[-2.0, -2.72, 0.2], [-1.86, -2.22, 0.05], [2.08, -2.62, -0.08]]) { const m = new THREE.Mesh(castFine, readyMat); m.position.set(x, 0.148 + 0.235, z); m.rotation.y = a; m.castShadow = m.receiveShadow = true; plinth.add(m); }
   }
   await pause();
 
@@ -1440,6 +1501,8 @@ export async function createScene(THREE, canvas, options = {}) {
   };
   const licks = [flame(), flame(), flame()], gas = [flame({ blue: 1 }), flame({ blue: 1 })];
 
+  await pause();
+
   /* scrap already lying in the crucible */
   const heapHeat = { value: 0 };
   const heap = new THREE.Group(); furnace.add(heap);
@@ -1459,8 +1522,8 @@ export async function createScene(THREE, canvas, options = {}) {
      sight, camera direction and height (degrees), exposure.
      "cut" starts a new shot after a short dip to dark.       */
   const VIEWS = [
-    [0.00, 0.20, 1.52, 0, 2.75, 3.20, 30, 9, 1.22],
-    [0.42, 0.14, 1.46, 0, 2.65, 3.00, 26, 12, 1.22],
+    [0.00, 0.14, 1.52, 0, 2.95, 3.20, 30, 9, 1.22],
+    [0.42, 0.08, 1.46, 0, 2.85, 3.00, 26, 12, 1.22],
     [0.80, 0.12, 1.42, 0, 2.5, 2.60, 24, 18, 1.18],
     [1.18, 0.08, 1.46, 0, 1.75, 1.60, 20, 40, 1.05],
     [2.02, 0.08, 1.52, 0, 1.70, 1.60, 8, 34, 1.0],
@@ -1468,9 +1531,9 @@ export async function createScene(THREE, canvas, options = {}) {
     [2.34, LX + 0.02, 1.02, 0.05, 2.15, 1.30, 16, 12, 0.92, 'cut'],
     [2.56, LX + 0.02, 1.10, 0.05, 1.85, 0.95, 10, 12, 0.92],
     [3.00, LX + 0.10, 1.12, 0.02, 1.75, 0.92, 4, 9, 0.92],
-    [3.00, 0.52, 1.40, 0, 2.95, 2.85, 22, 12, 1.15, 'cut'],
-    [3.24, 0.58, 1.46, 0, 2.95, 2.95, 8, 14, 1.08],
-    [3.88, 0.60, 1.62, 0, 2.95, 3.25, 4, 12, 1.05],
+    [3.00, 0.46, 1.40, 0, 3.10, 2.85, 22, 12, 1.15, 'cut'],
+    [3.24, 0.44, 1.46, 0, 3.30, 2.95, 8, 14, 1.08],
+    [3.88, 0.46, 1.62, 0, 3.30, 3.25, 4, 12, 1.05],
     [4.26, MX - 0.62, 1.42, 0, 2.7, 2.35, 16, 9, 1.08],
     [4.42, MX - 0.28, 1.18, 0, 2.05, 1.75, 13, 11, 1.05],
     [5.00, MX - 0.20, 0.98, 0, 1.95, 1.45, 9, 11, 1.05],
@@ -1483,8 +1546,8 @@ export async function createScene(THREE, canvas, options = {}) {
     [6.71, MX - 0.02, 0.94, 0, 1.85, 1.30, 6, 9, 1.05],
     [6.71, BX, 1.12, -0.1, 2.35, 2.05, -10, 6, 1.12, 'cut'],
     [7.00, BX, 1.00, 0, 1.95, 1.70, 6, 6, 1.15],
-    [7.00, FX, 0.80, 0, 1.70, 1.30, 24, 11, 1.18, 'cut'],
-    [8.00, FX, 0.80, 0, 1.55, 1.20, 14, 13, 1.18],
+    [7.00, FX, 0.76, 0, 1.40, 1.22, 24, 11, 1.18, 'cut'],
+    [8.00, FX, 0.76, 0, 1.26, 1.12, 14, 13, 1.18],
   ];
   const CUTS = VIEWS.filter((v) => v[9]).map((v) => v[0]);
   const shotOf = (p) => CUTS.reduce((n, c) => n + (p >= c ? 1 : 0), 0);
@@ -1800,13 +1863,15 @@ export async function createScene(THREE, canvas, options = {}) {
       }`,
   });
 
-  let W = 0, H = 0;
+  let W = 0, H = 0, smooth = true, hdr = hdrOK;
+  const complete = (t) => { const gl = renderer.getContext(); renderer.setRenderTarget(t); const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE; renderer.setRenderTarget(null); return ok; };
   function makeTargets() {
     post.scene?.dispose(); post.mips.forEach((t) => t.dispose());
     post.scene = null; post.mips = [];
-    if (!hdrOK || !W) return;
+    if (!hdr || !W) return;
     const w = renderer.domElement.width, h = renderer.domElement.height;
-    post.scene = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: q.samples, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+    post.scene = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: smooth ? q.samples : 0, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+    if (!complete(post.scene)) { if (smooth && q.samples) smooth = false; else hdr = false; makeTargets(); return; }
     let mw = w, mh = h;
     for (let i = 0; i < q.mips; i++) {
       mw = Math.max(2, mw >> 1); mh = Math.max(2, mh >> 1);
@@ -1869,16 +1934,27 @@ export async function createScene(THREE, canvas, options = {}) {
     camera.updateMatrixWorld();
     draw();
   }
-  /* compile every shader before the first frame, so scrolling never stutters */
+  /* compile every shader and send every model to the graphics card before the
+     first frame, so scrolling never stutters */
   async function warm() {
-    const hidden = [];
-    scene.traverse((o) => { if (!o.visible) { hidden.push(o); o.visible = true; } });
     hotA.intensity = hotB.intensity = 1;
     renderer.setRenderTarget(post.scene);
     try { await renderer.compileAsync(scene, camera); } catch (e) { /* compiled on first use instead */ }
+    if (post.scene) { await early(down, post.mips[0]); await early(up, post.mips[0]); await early(final, null); }
     renderer.setRenderTarget(null);
-    hidden.forEach((o) => { o.visible = false; });
+    for (const p of [0.2, 1.5, 2.15, 2.7, 3.5, 4.5, 5.2, 5.6, 6.2, 6.55, 6.85, 7.5]) { render(p, p); await pause(); }
+    if (broken) throw new Error('a shader does not run on this device');
+  }
+  /* milliseconds for a typical frame, waiting until the graphics card has finished */
+  async function measure() {
+    const px = new Uint8Array(4), gl = renderer.getContext(), out = [];
+    for (const p of [1.6, 4.55, 4.56, 6.55, 6.56]) {
+      const t0 = performance.now();
+      render(p, p); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      out.push(performance.now() - t0); await pause();
+    }
+    return out.sort((a, b) => a - b)[2];
   }
 
-  return { renderer, scene, camera, resize, setTier, render, warm, look, get tier() { return tier; }, maxTier: TIERS.length - 1, post: () => !!post.scene };
+  return { renderer, resize, setTier, render, warm, measure, look, safe, get tier() { return tier; }, post: () => !!post.scene };
 }
