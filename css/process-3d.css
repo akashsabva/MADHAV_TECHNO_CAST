@@ -1,7 +1,8 @@
 /* ── PROCESS: scroll-driven 3D (home page) ──────────────────────────
    Without .p3d--live (no JS, no WebGL 2, reduced motion, data saver)
    the steps show as a static grid of cards. js/process-3d.js adds
-   .p3d--live when the 3D scene can run. */
+   .p3d--live when the 3D scene can run, and .p3d--on while it is on the
+   screen. Until then a still picture of the step is shown. */
 
 .p3d {
   --p3d-nav: 72px;
@@ -116,25 +117,28 @@
   inset: 0;
   width: 100%;
   height: 100%;
-  transition: opacity 0.6s ease;
+  transition: opacity 0.5s ease;
 }
-.p3d--loading .p3d__canvas { opacity: 0; }
+.p3d--live:not(.p3d--on) .p3d__canvas { opacity: 0 !important; }
 
-/* small ring while the 3D scene loads */
-.p3d--loading .p3d__stage::after {
-  content: "";
+/* still pictures of the steps, under the 3D picture */
+.p3d__stills {
   position: absolute;
-  left: 62%;
-  top: 50%;
-  width: 44px;
-  height: 44px;
-  margin: -22px 0 0 -22px;
-  border-radius: 50%;
-  border: 3px solid rgba(255, 255, 255, 0.14);
-  border-top-color: var(--clr-accent);
-  animation: p3d-turn 0.9s linear infinite;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
-@keyframes p3d-turn { to { transform: rotate(360deg); } }
+.p3d--on .p3d__stills { visibility: hidden; transition: visibility 0s linear 0.6s; }
+.p3d__still {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
+  height: auto;
+  transform-origin: 0 0;
+  opacity: 0;
+}
+.p3d__still.is-on { opacity: 1; transition: opacity 0.4s ease; }
 
 .p3d--live .p3d__overlay {
   position: relative;
@@ -278,7 +282,6 @@
   }
   .p3d--live .p3d__step { transform: translateY(-10px); }
   .p3d--live .p3d__step.is-active { transform: none; }
-  .p3d--loading .p3d__stage::after { left: 50%; top: 60%; }
 }
 
 @media (max-height: 560px) and (orientation: landscape) {

@@ -128,7 +128,112 @@ const TIERS = [
   { dpr: 2.0, pixels: 3.30e6, samples: 4, shadow: 2048, mips: 5, fx: 1 },
 ];
 
-const pause = () => new Promise((r) => setTimeout(r, 0));
+/* The scene is built while the visitor reads and scrolls. The work is cut into
+   pieces of a few milliseconds and the page gets a turn after each of them. */
+const turns = [], channel = new MessageChannel();
+let since = 0;                                     // when the present piece of work began
+channel.port1.onmessage = () => turns.shift()();
+const pause = () => new Promise((r) => { turns.push(() => { since = performance.now(); r(); }); channel.port2.postMessage(0); });
+const breathe = () => (performance.now() - since > 6 ? pause() : undefined);
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+/* after the next picture of the page; a hidden page draws none, so not for ever */
+const frame = () => new Promise((r) => { const go = () => { clearTimeout(t); since = performance.now(); r(); }, t = setTimeout(go, 150); requestAnimationFrame(go); });
+
+/* ── surfaces of the casting ─────────────────────────────────
+   Nothing but arithmetic, so a second processor core can do it (see
+   castingReady). fine: for quick devices. */
+/* smooth mesh of a distance function ("surface nets"), made in small
+   slices so the page never stalls */
+async function skin(f, lo, hi, h) {
+  const n = [0, 1, 2].map((a) => Math.ceil((hi[a] - lo[a]) / h) + 1), [nx, ny, nz] = n, sy = nx, sz = nx * ny;
+  const v = new Float32Array(nx * ny * nz), cell = new Int32Array(nx * ny * nz).fill(-1), P = [], I = [];
+  let i = 0;
+  for (let c = 0; c < nz; c++) {
+    for (let b = 0; b < ny; b++) for (let a = 0; a < nx; a++) v[i++] = f(lo[0] + a * h, lo[1] + b * h, lo[2] + c * h);
+    await breathe();
+  }
+  const E = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+  const off = [0, 1, sy, sy + 1, sz, sz + 1, sz + sy, sz + sy + 1];
+  for (let c = 0; c < nz - 1; c++) for (let b = 0; b < ny - 1; b++) for (let a = 0; a < nx - 1; a++) {
+    if (a + b === 0) await breathe();
+    const o = a + b * sy + c * sz;
+    let mask = 0;
+    for (let k = 0; k < 8; k++) if (v[o + off[k]] < 0) mask |= 1 << k;
+    if (mask === 0 || mask === 255) continue;
+    let x = 0, y = 0, z = 0, cnt = 0;
+    for (const [k, l] of E) {
+      if (((mask >> k) & 1) === ((mask >> l) & 1)) continue;
+      const va = v[o + off[k]], t = va / (va - v[o + off[l]]);
+      x += lerp(k & 1, l & 1, t); y += lerp((k >> 1) & 1, (l >> 1) & 1, t); z += lerp(k >> 2, l >> 2, t); cnt++;
+    }
+    cell[o] = P.length / 3;
+    P.push(lo[0] + (a + x / cnt) * h, lo[1] + (b + y / cnt) * h, lo[2] + (c + z / cnt) * h);
+  }
+  const quadOut = (a, b, c, d, flip) => { if (flip) I.push(a, c, b, a, d, c); else I.push(a, b, c, a, c, d); };
+  for (let c = 1; c < nz - 1; c++) for (let b = 1; b < ny - 1; b++) for (let a = 1; a < nx - 1; a++) {
+    if (a + b === 2) await breathe();
+    const o = a + b * sy + c * sz, s = v[o] < 0;
+    if (s !== (v[o + 1] < 0)) quadOut(cell[o - sy - sz], cell[o - sz], cell[o], cell[o - sy], !s);
+    if (s !== (v[o + sy] < 0)) quadOut(cell[o - 1 - sz], cell[o - 1], cell[o], cell[o - sz], !s);
+    if (s !== (v[o + sz] < 0)) quadOut(cell[o - 1 - sy], cell[o - sy], cell[o], cell[o - 1], !s);
+  }
+  const N = new Float32Array(P.length), e = 0.0012;
+  for (let r = 0; r < 2; r++) for (let j = 0; j < P.length; j += 3) {
+    if (j % 1500 === 0) await breathe();
+    const x = P[j], y = P[j + 1], z = P[j + 2];
+    let gx = f(x + e, y, z) - f(x - e, y, z), gy = f(x, y + e, z) - f(x, y - e, z), gz = f(x, y, z + e) - f(x, y, z - e);
+    const l = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1; gx /= l; gy /= l; gz /= l;
+    if (r === 0) { const d = clamp(f(x, y, z), -h, h); P[j] -= gx * d; P[j + 1] -= gy * d; P[j + 2] -= gz * d; } else { N[j] = gx; N[j + 1] = gy; N[j + 2] = gz; }
+  }
+  return { position: new Float32Array(P), normal: N, index: P.length / 3 > 65535 ? new Uint32Array(I) : new Uint16Array(I) };
+}
+/* The body is a mesh of small squares, which leaves round edges slightly
+   toothed. Each flange therefore gets its own ring-shaped skin, laid a
+   hair above the body along the rim, both faces and the bore edge. */
+async function rims(f, r, seg) {
+  const prof = (R, B) => {
+    const p = [[R * 0.80, -0.0265], [R * 0.82, -0.030], [R - r - 0.012, -0.030], [R - r - 0.002, -0.030]];
+    for (let i = 0; i <= 6; i++) { const a = -Math.PI / 2 + i / 6 * Math.PI / 2; p.push([R - r + r * Math.cos(a), -0.030 + r + r * Math.sin(a)]); }
+    for (let i = 0; i <= 6; i++) { const a = i / 6 * Math.PI / 2; p.push([R - r + r * Math.cos(a), 0.030 - r + r * Math.sin(a)]); }
+    p.push([R - r - 0.002, 0.030], [R - r - 0.012, 0.030], [B + 0.026, 0.030], [B + 0.012, 0.030], [B + 0.007, 0.0295], [B + 0.004, 0.028], [B + 0.0015, 0.025], [B + 0.0003, 0.021], [B, 0.016], [B, 0.004], [B + 0.004, 0.001]);
+    return p;
+  };
+  const P = [], N = [], I = [], e = 0.0008, at = [
+    (q, a, c, s) => [0.4125 + a, q * c, q * s], (q, a, c, s) => [-0.4125 - a, q * c, q * s], (q, a, c, s) => [q * c, 0.375 + a, q * s]];
+  for (const [k, to] of at.entries()) {
+    const p = prof(k < 2 ? 0.235 : 0.222, k < 2 ? 0.100 : 0.098), m = p.length, base = P.length / 3;
+    for (let i = 0; i <= seg; i++) { await breathe(); p.forEach(([q, a], j) => {
+      const w = i / seg * TAU, v = to(q, a, Math.cos(w), Math.sin(w)), end = j === 0 || j === m - 1;
+      let g;
+      for (let n = 0; n < 3; n++) {
+        const [x, y, z] = v;
+        g = [f(x + e, y, z) - f(x - e, y, z), f(x, y + e, z) - f(x, y - e, z), f(x, y, z + e) - f(x, y, z - e)];
+        const l = Math.hypot(...g) || 1; g = g.map((u) => u / l);
+        if (n < 2) { const d = clamp(f(x, y, z) - (end ? -0.003 : 0.0008), -0.01, 0.01); for (let u = 0; u < 3; u++) v[u] -= g[u] * d; }
+      }
+      P.push(...v); N.push(...g);
+    }); }
+    for (let i = 0; i < seg; i++) for (let j = 0; j < m - 1; j++) {
+      const o = base + i * m + j, q = [o, o + m, o + m + 1, o + 1];
+      if (k === 0) I.push(q[0], q[1], q[2], q[0], q[2], q[3]); else I.push(q[0], q[2], q[1], q[0], q[3], q[2]);
+    }
+  }
+  return { position: new Float32Array(P), normal: new Float32Array(N), index: P.length / 3 > 65535 ? new Uint32Array(I) : new Uint16Array(I) };
+}
+async function castingSurfaces(fine) {
+  return {
+    body: await skin(sdBody, [-0.47, -0.25, -0.25], [0.47, 0.43, 0.25], fine ? 0.0105 : 0.0125),
+    rims: await rims(sdBody, 0.014, fine ? 112 : 88),
+    gate: await skin(sdGate, [-0.88, -0.24, -0.12], [-0.42, 0.61, 0.12], 0.0115),
+  };
+}
+/* this file is also the program of that second core */
+if (typeof document === 'undefined') {
+  self.onmessage = async (e) => {
+    const out = await castingSurfaces(e.data);
+    self.postMessage(out, Object.values(out).flatMap((g) => Object.values(g).map((a) => a.buffer)));
+  };
+}
 
 export async function createScene(THREE, canvas, options = {}) {
   let tier = options.tier ?? 2;
@@ -145,6 +250,7 @@ export async function createScene(THREE, canvas, options = {}) {
   renderer.info.autoReset = false;
   let broken = false;                              // set when this device cannot run one of the shaders
   renderer.debug.onShaderError = () => { broken = true; };
+  await pause();
 
   const scene = new THREE.Scene();
   const HAZE = new THREE.Color(0x101c30);
@@ -161,12 +267,59 @@ export async function createScene(THREE, canvas, options = {}) {
   quad.frustumCulled = false;
   const quadScene = new THREE.Scene();
   quadScene.add(quad);
-  const early = async (material, target) => { quad.material = material; renderer.setRenderTarget(target); try { await renderer.compileAsync(quadScene, quadCam); } catch (e) { /* compiled on first use instead */ } renderer.setRenderTarget(null); };
+  /* Shaders are compiled by the graphics driver in the background. ask: starts
+     that for all materials of some models · settled: waits until they are ready
+     (browsers that cannot tell compile them with their first use) */
+  const ask = (models, target, cam = camera, world = models) => {
+    let list = [];
+    renderer.setRenderTarget(target);
+    try { list = [...renderer.compile(models, cam, world)]; } catch (e) { /* compiled with the first use as well */ }
+    renderer.setRenderTarget(null);
+    return list;
+  };
+  const settled = async (materials) => {
+    let open = [...new Set(materials.map((m) => renderer.properties.get(m).currentProgram))].filter(Boolean);
+    for (let t0 = performance.now(); performance.now() - t0 < 5000; await wait(12)) {      // 5 s without any progress: go on
+      const rest = open.filter((p) => !p.isReady());
+      if (!rest.length) break;
+      if (rest.length < open.length) { open = rest; t0 = performance.now(); }
+    }
+  };
+  const early = (material, target) => { quad.material = material; return ask(quadScene, target, quadCam); };
+  /* A material that is cut by a plane has a shader of its own. Three.js counts
+     the planes only while it draws, so an empty scene is drawn with them first. */
+  const small = new THREE.WebGLRenderTarget(4, 4), nothing = new THREE.Scene();
+  /* Without HDR the picture is drawn straight onto the canvas. This one gets the
+     same shaders as the canvas, which must not be touched while it is seen. */
+  const likeCanvas = new THREE.WebGLRenderTarget(4, 4, { colorSpace: renderer.outputColorSpace });
+  likeCanvas.isXRRenderTarget = true;
+  const askFor = (mesh, target) => {
+    renderer.clippingPlanes = mesh.material.clippingPlanes || []; renderer.setRenderTarget(small);
+    renderer.render(nothing, quadCam); renderer.clippingPlanes = [];
+    const fog = scene.fog;
+    if (mesh.material.isMeshDepthMaterial) scene.fog = null;       // shadows are drawn without fog
+    const list = ask(mesh, target, camera, scene);
+    scene.fog = fog;
+    return list;
+  };
   const pass = (material, target) => { quad.material = material; renderer.setRenderTarget(target); renderer.render(quadScene, quadCam); };
+  /* Waits until the graphics card has done what it was told. Otherwise the page
+     runs ahead of it, and the visitor cannot scroll until it has caught up. */
+  const gl = renderer.getContext();
+  let fences = gl2;
+  const drawn = async () => {
+    const mark = fences ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null, t0 = performance.now();
+    gl.flush();
+    if (!mark) { await frame(); return; }
+    do await wait(4); while (fences && gl.clientWaitSync(mark, 0, 0) === gl.TIMEOUT_EXPIRED && (fences = performance.now() - t0 < 3000));   // no answer: not asked again
+    gl.deleteSync(mark);
+    since = performance.now();
+  };
 
   /* ══ surface textures, drawn once by the graphics card ═══
      r,g = normal · b = grain / cavity · a = large patches     */
   const TEX = {};
+  let surfacesDone, lightDone;                     // resolved when these pictures are drawn
   {
     const bake = new THREE.ShaderMaterial({
       depthTest: false, depthWrite: false,
@@ -228,22 +381,29 @@ export async function createScene(THREE, canvas, options = {}) {
           gl_FragColor = vec4(clamp(n*.5 + .5, 0., 1.), clamp(s.y, 0., 1.), clamp((s.z - .5)*1.6 + .5, 0., 1.));
         }`,
     });
-    const probe = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false });
-    await early(bake, probe); probe.dispose();
     const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    ['cast', 'sand', 'floor', 'metal', 'rust'].forEach((name, i) => {
+    const sheets = ['cast', 'sand', 'floor', 'metal', 'rust'].map((name) => {
       const rt = new THREE.WebGLRenderTarget(512, 512, {
         wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, generateMipmaps: true,
         minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, anisotropy: aniso, depthBuffer: false,
       });
-      bake.uniforms.uKind.value = i;
-      pass(bake, rt);
       TEX[name] = rt.texture;
+      return rt;
     });
-    renderer.setRenderTarget(null);
-    bake.dispose();
+    const asked = early(bake, sheets[0]);
+    surfacesDone = (async () => {
+      await settled(asked);
+      for (const [i, rt] of sheets.entries()) {
+        rt.scissorTest = true;
+        for (let y = 0; y < 512; y += 128) {         // in strips: a slow graphics card must not hold up the page
+          bake.uniforms.uKind.value = i; rt.scissor.set(0, y, 512, 128);
+          pass(bake, rt); renderer.setRenderTarget(null);
+          await drawn();
+        }
+      }
+      bake.dispose();
+    })();
   }
-  await pause();
 
   /* ══ materials ═══════════════════════════════════════════
      Standard PBR plus a detail texture projected from three
@@ -334,12 +494,23 @@ export async function createScene(THREE, canvas, options = {}) {
     add(0.1, 3.2, 8, -11.8, 4.2, 1, 0xcfe2ff, 4.2);
     add(5, 2.6, 0.1, 5, 5.5, 8.8, 0xfff1dc, 3.4);
     add(3, 1.2, 0.1, -6, 1.2, 8.8, 0xffa04a, 1.6);
+    /* An empty map of the right size stands in until the light is drawn, so
+       the shaders of all materials can be compiled meanwhile. */
+    await pause();
     const pm = new THREE.PMREMGenerator(renderer);
-    scene.environment = pm.fromScene(s, 0.03).texture;
-    pm.dispose();
-    s.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+    pm._setSize(256);
+    const blank = pm._allocateTargets(), ball = new THREE.Mesh(pm._lodPlanes[0], pm._blurMaterial);
+    scene.environment = blank.texture;
+    const asked = [...ask(ball, blank, quadCam), ...ask(s, blank)];
+    lightDone = (async () => {
+      await settled(asked);
+      await frame();
+      scene.environment = pm.fromScene(s, 0.03).texture;
+      await drawn();
+      blank.dispose(); pm.dispose();
+      s.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+    })();
   }
-  await pause();
 
   const key = new THREE.DirectionalLight(0xfff2e0, 2.9);
   key.castShadow = true;
@@ -353,6 +524,12 @@ export async function createScene(THREE, canvas, options = {}) {
   const hotA = new THREE.PointLight(0xff8a35, 0, 6, 2);
   const hotB = new THREE.PointLight(0xff8a35, 0, 6, 2);
   scene.add(hotA, hotB);
+  for (const l of [key, back, hotA, hotB]) l.layers.enable(1);
+
+  /* asks the driver to compile the shader of a material before its models exist */
+  const dummy = new THREE.Mesh(quadGeo);
+  const soon = async (...list) => { for (const m of list) { dummy.material = m; askFor(dummy, hdrOK || m.isMeshDepthMaterial ? small : likeCanvas); await breathe(); } };
+  const depth = (o) => new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, ...o });   // for shadows
 
   /* ══ geometry helpers ════════════════════════════════════ */
   const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -399,17 +576,17 @@ export async function createScene(THREE, canvas, options = {}) {
       this.parts.get(mat).push([g, m]);
       return this;
     }
-    build(parent, { cast = true, receive = true } = {}) {
+    async build(parent, { cast = true, receive = true } = {}) {
       const out = [];
       for (const [mat, list] of this.parts) {
-        const geo = merge(list), mesh = new THREE.Mesh(geo, mat);
+        const geo = await merge(list), mesh = new THREE.Mesh(geo, mat);
         mesh.castShadow = cast; mesh.receiveShadow = receive;
         parent.add(mesh); out.push(mesh);
       }
       return out;
     }
   }
-  function merge(list) {
+  async function merge(list) {
     let nv = 0, ni = 0;
     for (const [g] of list) { nv += g.attributes.position.count; ni += g.index ? g.index.count : g.attributes.position.count; }
     const P = new Float32Array(nv * 3), N = new Float32Array(nv * 3), E = new Float32Array(nv), I = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
@@ -426,6 +603,7 @@ export async function createScene(THREE, canvas, options = {}) {
       if (g.index) for (let i = 0; i < g.index.count; i++) I[k++] = base + g.index.getX(i);
       else for (let i = 0; i < gp.count; i++) I[k++] = base + i;
       g.dispose();
+      await breathe();
     }
     const out = new THREE.BufferGeometry();
     out.setAttribute('position', new THREE.BufferAttribute(P, 3));
@@ -435,55 +613,15 @@ export async function createScene(THREE, canvas, options = {}) {
     return out;
   }
 
-  /* smooth mesh of a distance function ("surface nets"), made in small
-     slices so the page never stalls */
-  async function skin(f, lo, hi, h) {
-    const n = [0, 1, 2].map((a) => Math.ceil((hi[a] - lo[a]) / h) + 1), [nx, ny, nz] = n, sy = nx, sz = nx * ny;
-    const v = new Float32Array(nx * ny * nz), cell = new Int32Array(nx * ny * nz).fill(-1), P = [], I = [];
-    let i = 0, t0 = performance.now();
-    for (let c = 0; c < nz; c++) {
-      for (let b = 0; b < ny; b++) for (let a = 0; a < nx; a++) v[i++] = f(lo[0] + a * h, lo[1] + b * h, lo[2] + c * h);
-      if (performance.now() - t0 > 9) { await pause(); t0 = performance.now(); }
-    }
-    const E = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
-    const off = [0, 1, sy, sy + 1, sz, sz + 1, sz + sy, sz + sy + 1];
-    for (let c = 0; c < nz - 1; c++) for (let b = 0; b < ny - 1; b++) for (let a = 0; a < nx - 1; a++) {
-      const o = a + b * sy + c * sz;
-      let mask = 0;
-      for (let k = 0; k < 8; k++) if (v[o + off[k]] < 0) mask |= 1 << k;
-      if (mask === 0 || mask === 255) continue;
-      let x = 0, y = 0, z = 0, cnt = 0;
-      for (const [k, l] of E) {
-        if (((mask >> k) & 1) === ((mask >> l) & 1)) continue;
-        const va = v[o + off[k]], t = va / (va - v[o + off[l]]);
-        x += lerp(k & 1, l & 1, t); y += lerp((k >> 1) & 1, (l >> 1) & 1, t); z += lerp(k >> 2, l >> 2, t); cnt++;
-      }
-      cell[o] = P.length / 3;
-      P.push(lo[0] + (a + x / cnt) * h, lo[1] + (b + y / cnt) * h, lo[2] + (c + z / cnt) * h);
-    }
-    const quadOut = (a, b, c, d, flip) => { if (flip) I.push(a, c, b, a, d, c); else I.push(a, b, c, a, c, d); };
-    for (let c = 1; c < nz - 1; c++) for (let b = 1; b < ny - 1; b++) for (let a = 1; a < nx - 1; a++) {
-      const o = a + b * sy + c * sz, s = v[o] < 0;
-      if (s !== (v[o + 1] < 0)) quadOut(cell[o - sy - sz], cell[o - sz], cell[o], cell[o - sy], !s);
-      if (s !== (v[o + sy] < 0)) quadOut(cell[o - 1 - sz], cell[o - 1], cell[o], cell[o - sz], !s);
-      if (s !== (v[o + sz] < 0)) quadOut(cell[o - 1 - sy], cell[o - sy], cell[o], cell[o - 1], !s);
-    }
-    await pause();
-    const N = new Float32Array(P.length), e = 0.0012;
-    for (let r = 0; r < 2; r++) for (let j = 0; j < P.length; j += 3) {
-      const x = P[j], y = P[j + 1], z = P[j + 2];
-      let gx = f(x + e, y, z) - f(x - e, y, z), gy = f(x, y + e, z) - f(x, y - e, z), gz = f(x, y, z + e) - f(x, y, z - e);
-      const l = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1; gx /= l; gy /= l; gz /= l;
-      if (r === 0) { const d = clamp(f(x, y, z), -h, h); P[j] -= gx * d; P[j + 1] -= gy * d; P[j + 2] -= gz * d; } else { N[j] = gx; N[j + 1] = gy; N[j + 2] = gz; }
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P), 3));
-    g.setAttribute('normal', new THREE.BufferAttribute(N, 3));
-    g.setIndex(P.length / 3 > 65535 ? I : new THREE.BufferAttribute(new Uint16Array(I), 1));
-    return g;
-  }
+  /* ══ parts of the scene ══════════════════════════════════
+     At first there are only empty groups. What stands in them is built step
+     by step (see SHOTS), so the first picture does not wait for the rest.
+     Every part starts the random numbers at its own place and therefore looks
+     the same whatever was built before it. */
+  const PARTS = {};
 
   /* ══ the workshop ════════════════════════════════════════ */
+  seed = 7;
   const floorMat = pbr({
     key: 'floor', c: 0x55565a, r: 0.8, t: 'floor', s: 0.42, b: 0.5, g: 0.34, rv: 0.4, env: 0.4,
     u: { uAO: { value: [new THREE.Vector4(0, 0, 0.98, 0.98), new THREE.Vector4(LX, 0, 0.95, 0.42), new THREE.Vector4(MX, 0, 1.06, 0.82), new THREE.Vector4(1.3, 0, 0.2, 0.2)] } },
@@ -497,6 +635,7 @@ export async function createScene(THREE, canvas, options = {}) {
       for (int i = 0; i < 4; i++){ vec2 d = max(abs(vP.xz - uAO[i].xy) - uAO[i].zw, 0.); diffuseColor.rgb *= 1. - .62*exp(-length(d)*5.5); }
       rough = (t2.a - .5)*.25 - lane*.15;`,
   });
+  await soon(floorMat, M.frame, depth({ side: THREE.BackSide }), depth({ side: THREE.DoubleSide }));
   {
     const g = new THREE.PlaneGeometry(58, 15);
     g.rotateX(-Math.PI / 2); g.translate(3, 0, 0.6);
@@ -516,17 +655,18 @@ export async function createScene(THREE, canvas, options = {}) {
       for (let i = 0; i < P.length; i += 3) { const a = P[i] * TAU / 0.2; P[i + 2] = Math.sin(a) * 0.022; const s = -Math.cos(a) * 0.022 * TAU / 0.2, l = Math.hypot(s, 1); N[i] = s / l; N[i + 1] = 0; N[i + 2] = 1 / l; }
       b.add(sheet, g, [3, (y0 + y1) / 2, -6.15]);
     };
-    corr(1.25, 2.9); corr(4.5, 8);
+    corr(1.25, 2.9); await breathe(); corr(4.5, 8); await breathe();
     const cols = [-15, -9.6, -3.7, 3.4, 10.4, 16.4, 22.4, 28];
     for (const x of cols) {
       b.add(steelwork, ibeam(0.34, 0.26, 6.6, 0.022, 0.016), [x, 3.3, -5.65], [Math.PI / 2, 0, 0]);
       b.add(steelwork, rbox(0.5, 0.05, 0.55), [x, 0.03, -5.65]);
       b.bar(steelwork, [x, 4.75, -5.5], [x, 5.15, -4.95], 0.12, 0.2);
+      await breathe();
     }
     b.add(M.yellow, ibeam(0.52, 0.28, 54, 0.026, 0.018), [4, 5.42, -4.95], [0, Math.PI / 2, 0]);
     for (let x = -20; x < 30; x += 0.92) b.add(steelwork, new THREE.BoxGeometry(0.035, 1.6, 0.05), [x, 3.7, -6.08]);
     for (const y of [2.92, 3.7, 4.48]) b.add(steelwork, new THREE.BoxGeometry(58, 0.06, 0.07), [3, y, -6.07]);
-    b.build(scene, { cast: false });
+    await b.build(scene, { cast: false });
     // dusty window panes with evening light behind them
     const glass = new THREE.Mesh(new THREE.PlaneGeometry(58, 1.6), new THREE.ShaderMaterial({
       uniforms: { uN: { value: TEX.floor } },
@@ -556,6 +696,7 @@ export async function createScene(THREE, canvas, options = {}) {
       b.add(M.sand, new THREE.BoxGeometry(w - 0.04, h - 0.03, d - 0.04), at(0, 0, 0), [0, ry, 0]);
     };
     [[4.6, 0.2, -3.7, 1.5, 0.36, 1.1, 0.06], [4.64, 0.58, -3.7, 1.5, 0.36, 1.1, 0.02], [4.55, 0.96, -3.68, 1.5, 0.36, 1.1, 0.09], [11.2, 0.2, -3.4, 1.4, 0.36, 1, -0.15], [11.15, 0.58, -3.4, 1.4, 0.36, 1, -0.1], [6.3, 0.2, -4.2, 1.2, 0.36, 1, 0.1]].forEach((a) => box(...a));
+    await breathe();
     const heap = new THREE.SphereGeometry(1, 48, 24, 0, TAU, 0, Math.PI / 2), hp = heap.attributes.position;
     for (let i = 0; i < hp.count; i++) { const x = hp.getX(i), z = hp.getZ(i), r = Math.hypot(x, z), n = 1 + 0.08 * Math.sin(x * 9 + z * 4) + 0.06 * Math.sin(z * 13 - x * 5); hp.setXYZ(i, x * 1.5 * n, Math.pow(1 - Math.min(1, r), 0.85) * 0.95 * n, z * 1.05 * n); }
     heap.computeVertexNormals();
@@ -569,15 +710,15 @@ export async function createScene(THREE, canvas, options = {}) {
     b.add(M.cabinet, rbox(1.5, 2.0, 0.7, 0.02), [-2.55, 1.05, -3.6]).add(M.navy, rbox(1.52, 0.16, 0.72, 0.02), [-2.55, 1.98, -3.6]).add(M.plastic, rbox(1.52, 0.1, 0.72), [-2.55, 0.05, -3.6]);
     for (const x of [-2.92, -2.18]) b.add(M.plastic, rbox(0.03, 0.18, 0.03), [x + 0.28, 1.1, -3.23]).add(M.plastic, rbox(0.44, 0.26, 0.02), [x, 1.6, -3.245]);
     b.add(M.dark, rbox(0.012, 1.75, 0.012), [-2.55, 0.98, -3.245]);
+    await breathe();
     // scrap skip
     for (const s of [-1, 1]) b.add(M.yellow, rbox(1.3, 0.62, 0.03), [2.5, 0.42, -2.7 + s * 0.42]).add(M.yellow, rbox(0.03, 0.62, 0.84), [2.5 + s * 0.65, 0.42, -2.7]);
     b.add(M.yellow, rbox(1.36, 0.05, 0.06), [2.5, 0.74, -2.26]).add(M.dark, rbox(1.2, 0.08, 0.7), [2.5, 0.08, -2.7]);
     for (let i = 0; i < 26; i++) b.add(M.rust, i % 3 ? rbox(rr(0.12, 0.34), rr(0.02, 0.07), rr(0.06, 0.16), 0.006) : cyl(0.018, rr(0.25, 0.5), 8), [2.5 + rr(-0.5, 0.5), 0.68 + rr(-0.05, 0.12), -2.7 + rr(-0.3, 0.3)], [rr(-0.7, 0.7), rr(0, 6), rr(-0.7, 0.7)]);
-    b.build(scene);
+    await b.build(scene);
     const led = (x, y, c) => { const m = new THREE.Mesh(new THREE.CircleGeometry(0.022, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(2.2) })); m.position.set(x, y, -3.232); scene.add(m); };
     led(-3.02, 1.38, 0x22ff66); led(-2.92, 1.38, 0xffb020); led(-2.28, 1.38, 0x22ff66);
   }
-  await pause();
 
   /* ══ molten metal ════════════════════════════════════════
      A level surface that is cut to the inside of its vessel, so
@@ -673,78 +814,83 @@ export async function createScene(THREE, canvas, options = {}) {
   body.position.set(-LIP[0], -LIP[1], 0);
   tilt.add(body); furnace.add(tilt); scene.add(furnace);
   const fHeat = { value: 0 };
-  const hotRef = pbr({ ...HOT, key: 'refractory', c: 0x968d80, r: 0.95, t: 'sand', s: 1.6, b: 0.7, g: 0.4, sc: 0x2f2a27, sa: 0.75, s0: 0.42, s1: 0.75, side: THREE.DoubleSide,
-    u: { uHeat: fHeat },
-    body: 'float rad = length(vP.xz); float hh = max(smoothstep(.56, .40, rad), smoothstep(.13, .07, abs(vP.z))*step(.3, vP.x)*smoothstep(1.72, 1.64, vP.y)); glow = heat(uHeat*hh*(.42 + .24*td.b)) * smoothstep(0., .25, uHeat*hh);' });
-  const crucible = pbr({ ...HOT, key: 'crucible', c: 0x6d655c, r: 0.95, t: 'sand', s: 1.6, b: 0.8, g: 0.45, sc: 0x1c1a19, sa: 0.8, s0: 0.35, s1: 0.7, side: THREE.DoubleSide,
-    u: { uHeat: fHeat },
-    body: 'diffuseColor.rgb *= mix(.25, 1., smoothstep(.9, 1.65, vP.y)); glow = heat(uHeat*(.34 + .20*td.b + .20*smoothstep(1.7, 1.25, vP.y))) * smoothstep(0., .2, uHeat);' });
-  {
-    const s = new Bag();
-    s.add(M.dark, rbox(2.0, 0.14, 2.02, 0.02), [0.02, 0.07, 0]);
-    for (const z of [-0.88, 0.88]) {
-      s.add(M.frame, rbox(0.17, 1.46, 0.11, 0.012), [LIP[0], 0.86, z]).add(M.frame, rbox(0.24, 0.24, 0.13, 0.03), [LIP[0], LIP[1], z]);
-      s.bar(M.frame, [LIP[0] - 0.05, 1.42, z], [-0.55, 0.2, z], 0.11, 0.09).add(M.frame, rbox(1.75, 0.12, 0.13), [0.05, 0.2, z]);
-      s.add(M.steel, cyl(0.075, 0.2, 28), [LIP[0], LIP[1], z], [Math.PI / 2, 0, 0]);
-      s.add(M.dark, cyl(0.045, 0.24, 6), [LIP[0], LIP[1], z], [Math.PI / 2, 0, 0]);
-      for (const x of [-0.7, -0.3, 0.45, 0.78]) s.add(M.steel, cyl(0.02, 0.03, 6), [x, 0.275, z]);
-      s.add(M.dark, rbox(0.16, 0.14, 0.1), [0.2, 0.3, z * 0.8]);
-    }
-    s.build(furnace);
+  const rams = [];                                 // hydraulic tilting cylinders
+  PARTS.furnace = async () => {
+    const hotRef = pbr({ ...HOT, key: 'refractory', c: 0x968d80, r: 0.95, t: 'sand', s: 1.6, b: 0.7, g: 0.4, sc: 0x2f2a27, sa: 0.75, s0: 0.42, s1: 0.75, side: THREE.DoubleSide,
+      u: { uHeat: fHeat },
+      body: 'float rad = length(vP.xz); float hh = max(smoothstep(.56, .40, rad), smoothstep(.13, .07, abs(vP.z))*step(.3, vP.x)*smoothstep(1.72, 1.64, vP.y)); glow = heat(uHeat*hh*(.42 + .24*td.b)) * smoothstep(0., .25, uHeat*hh);' });
+    const crucible = pbr({ ...HOT, key: 'crucible', c: 0x6d655c, r: 0.95, t: 'sand', s: 1.6, b: 0.8, g: 0.45, sc: 0x1c1a19, sa: 0.8, s0: 0.35, s1: 0.7, side: THREE.DoubleSide,
+      u: { uHeat: fHeat },
+      body: 'diffuseColor.rgb *= mix(.25, 1., smoothstep(.9, 1.65, vP.y)); glow = heat(uHeat*(.34 + .20*td.b + .20*smoothstep(1.7, 1.25, vP.y))) * smoothstep(0., .2, uHeat);' });
+    await soon(hotRef, crucible);
+    {
+      const s = new Bag();
+      s.add(M.dark, rbox(2.0, 0.14, 2.02, 0.02), [0.02, 0.07, 0]);
+      for (const z of [-0.88, 0.88]) {
+        s.add(M.frame, rbox(0.17, 1.46, 0.11, 0.012), [LIP[0], 0.86, z]).add(M.frame, rbox(0.24, 0.24, 0.13, 0.03), [LIP[0], LIP[1], z]);
+        s.bar(M.frame, [LIP[0] - 0.05, 1.42, z], [-0.55, 0.2, z], 0.11, 0.09).add(M.frame, rbox(1.75, 0.12, 0.13), [0.05, 0.2, z]);
+        s.add(M.steel, cyl(0.075, 0.2, 28), [LIP[0], LIP[1], z], [Math.PI / 2, 0, 0]);
+        s.add(M.dark, cyl(0.045, 0.24, 6), [LIP[0], LIP[1], z], [Math.PI / 2, 0, 0]);
+        for (const x of [-0.7, -0.3, 0.45, 0.78]) s.add(M.steel, cyl(0.02, 0.03, 6), [x, 0.275, z]);
+        s.add(M.dark, rbox(0.16, 0.14, 0.1), [0.2, 0.3, z * 0.8]);
+      }
+      await s.build(furnace);
 
-    const b = new Bag();
-    b.add(M.frame, rbox(1.46, 0.13, 1.46, 0.02), [0, 0.43, 0]).add(M.mica, rbox(1.38, 0.08, 1.38), [0, 0.53, 0]);
-    for (const x of [-0.675, 0.675]) for (const z of [-0.675, 0.675]) b.add(M.frame, rbox(0.11, 1.16, 0.11, 0.014), [x, 1.0, z]);
-    for (const z of [-0.68, 0.68]) for (const y of [0.56, 1.44]) b.add(M.frame, rbox(1.3, 0.07, 0.05), [0, y, z]);
-    b.add(M.frame, rbox(1.26, 0.98, 0.03), [0, 1.0, -0.69]).add(M.frame, rbox(0.03, 0.98, 1.26), [-0.69, 1.0, 0]);
-    // top plate with the furnace mouth
-    const top = poly([[-0.73, -0.68], [-0.68, -0.73], [0.68, -0.73], [0.73, -0.68], [0.73, 0.68], [0.68, 0.73], [-0.68, 0.73], [-0.73, 0.68]]);
-    const hole = new THREE.Path(); hole.absarc(0, 0, 0.555, 0, TAU, true); top.holes.push(hole);
-    b.add(M.frame, extrude(top, 0.13, 0.012), [0, 1.535, 0], [Math.PI / 2, 0, 0]);
-    for (let i = 0; i < 16; i++) { const a = (i + 0.5) / 16 * TAU; b.add(M.steel, cyl(0.017, 0.028, 6), [Math.cos(a) * 0.625, 1.612, Math.sin(a) * 0.625]); }
-    for (const x of [-0.6, 0.6]) for (const z of [-0.6, 0.6]) b.add(M.steel, cyl(0.026, 0.034, 6), [x, 1.614, z]);
-    for (const z of [-0.78, 0.78]) b.add(M.frame, rbox(0.62, 0.2, 0.05), [0.68, 1.55, z]).add(M.frame, rbox(0.12, 0.2, 0.14), [0.42, 1.52, z * 0.93]);
-    // water-cooled copper coil and its clamping bars
-    const helix = new THREE.Curve();
-    helix.getPoint = (t, o = V3(0, 0, 0)) => { const a = t * TAU * 9; return o.set(Math.cos(a) * 0.61, 0.62 + t * 0.80, Math.sin(a) * 0.61); };
-    b.add(M.copper, new THREE.TubeGeometry(helix, 330, 0.031, 10));
-    b.add(M.copper, tube([[0.61, 1.42, 0], [0.55, 1.44, -0.3], [0.3, 1.42, -0.6], [0.2, 1.4, -0.82]], 0.031, 24, 10)).add(M.copper, tube([[0.61, 0.62, 0], [0.56, 0.60, -0.3], [0.1, 0.62, -0.62], [0, 0.64, -0.82]], 0.031, 24, 10));
-    b.add(M.mica, new THREE.CylinderGeometry(0.565, 0.565, 0.96, 56, 1, true), [0, 1.03, 0]);
-    for (let i = 0; i < 8; i++) {
-      const a = (i + 0.5) / 8 * TAU, c = Math.cos(a), d = Math.sin(a);
-      b.add(M.bakelite, rbox(0.045, 0.94, 0.075, 0.006), [c * 0.665, 1.02, d * 0.665], [0, -a, 0]);
-      for (let k = 0; k < 9; k++) b.add(M.steel, cyl(0.010, 0.02, 6), [c * 0.692, 0.665 + k * 0.0889, d * 0.692], [0, -a, Math.PI / 2]);
-    }
-    b.build(body);
+      const b = new Bag();
+      b.add(M.frame, rbox(1.46, 0.13, 1.46, 0.02), [0, 0.43, 0]).add(M.mica, rbox(1.38, 0.08, 1.38), [0, 0.53, 0]);
+      for (const x of [-0.675, 0.675]) for (const z of [-0.675, 0.675]) b.add(M.frame, rbox(0.11, 1.16, 0.11, 0.014), [x, 1.0, z]);
+      for (const z of [-0.68, 0.68]) for (const y of [0.56, 1.44]) b.add(M.frame, rbox(1.3, 0.07, 0.05), [0, y, z]);
+      b.add(M.frame, rbox(1.26, 0.98, 0.03), [0, 1.0, -0.69]).add(M.frame, rbox(0.03, 0.98, 1.26), [-0.69, 1.0, 0]);
+      await breathe();
+      // top plate with the furnace mouth
+      const top = poly([[-0.73, -0.68], [-0.68, -0.73], [0.68, -0.73], [0.73, -0.68], [0.73, 0.68], [0.68, 0.73], [-0.68, 0.73], [-0.73, 0.68]]);
+      const hole = new THREE.Path(); hole.absarc(0, 0, 0.555, 0, TAU, true); top.holes.push(hole);
+      b.add(M.frame, extrude(top, 0.13, 0.012), [0, 1.535, 0], [Math.PI / 2, 0, 0]);
+      for (let i = 0; i < 16; i++) { const a = (i + 0.5) / 16 * TAU; b.add(M.steel, cyl(0.017, 0.028, 6), [Math.cos(a) * 0.625, 1.612, Math.sin(a) * 0.625]); }
+      for (const x of [-0.6, 0.6]) for (const z of [-0.6, 0.6]) b.add(M.steel, cyl(0.026, 0.034, 6), [x, 1.614, z]);
+      for (const z of [-0.78, 0.78]) b.add(M.frame, rbox(0.62, 0.2, 0.05), [0.68, 1.55, z]).add(M.frame, rbox(0.12, 0.2, 0.14), [0.42, 1.52, z * 0.93]);
+      await breathe();
+      // water-cooled copper coil and its clamping bars
+      const helix = new THREE.Curve();
+      helix.getPoint = (t, o = V3(0, 0, 0)) => { const a = t * TAU * 9; return o.set(Math.cos(a) * 0.61, 0.62 + t * 0.80, Math.sin(a) * 0.61); };
+      b.add(M.copper, new THREE.TubeGeometry(helix, 330, 0.031, 10));
+      b.add(M.copper, tube([[0.61, 1.42, 0], [0.55, 1.44, -0.3], [0.3, 1.42, -0.6], [0.2, 1.4, -0.82]], 0.031, 24, 10)).add(M.copper, tube([[0.61, 0.62, 0], [0.56, 0.60, -0.3], [0.1, 0.62, -0.62], [0, 0.64, -0.82]], 0.031, 24, 10));
+      await breathe();
+      b.add(M.mica, new THREE.CylinderGeometry(0.565, 0.565, 0.96, 56, 1, true), [0, 1.03, 0]);
+      for (let i = 0; i < 8; i++) {
+        const a = (i + 0.5) / 8 * TAU, c = Math.cos(a), d = Math.sin(a);
+        b.add(M.bakelite, rbox(0.045, 0.94, 0.075, 0.006), [c * 0.665, 1.02, d * 0.665], [0, -a, 0]);
+        for (let k = 0; k < 9; k++) b.add(M.steel, cyl(0.010, 0.02, 6), [c * 0.692, 0.665 + k * 0.0889, d * 0.692], [0, -a, Math.PI / 2]);
+      }
+      await b.build(body);
 
-    const h = new Bag();
-    h.add(hotRef, lathe([[0.555, 1.50], [0.552, 1.655], [0.535, 1.685], [0.50, 1.70], [0.455, 1.70], [0.425, 1.69], [0.408, 1.665], [0.40, 1.62]], 72));
-    // spout: a lined trough
-    const u = poly([[-0.17, -0.10], [0.17, -0.10], [0.17, 0.10], [0.105, 0.10], [0.092, 0.03], [0.05, 0.012], [-0.05, 0.012], [-0.092, 0.03], [-0.105, 0.10], [-0.17, 0.10]]);
-    h.add(hotRef, extrude(u, 0.52, 0.006), [0.69, 1.618, 0], [0, Math.PI / 2, 0]);
-    h.build(body);
-    const sp = new Bag();
-    sp.add(M.dark, rbox(0.5, 0.02, 0.37), [0.69, 1.51, 0]).add(M.dark, rbox(0.5, 0.19, 0.018), [0.69, 1.60, 0.182]).add(M.dark, rbox(0.5, 0.19, 0.018), [0.69, 1.60, -0.182]);
-    sp.build(body);
-    const c = new THREE.Mesh(lathe([[0, 0.60], [0.30, 0.60], [0.345, 0.615], [0.356, 0.66], [0.40, 0.97], [0.40, 1.625]], 56), crucible);
-    c.receiveShadow = true;
-    body.add(c);
-  }
-  /* hydraulic tilting cylinders */
-  const rams = [-0.7, 0.7].map((z) => {
-    const g = new THREE.Group(), barrel = new THREE.Mesh(cyl(0.062, 0.62, 20), M.yellow), rod = new THREE.Mesh(cyl(0.034, 0.95, 16), M.chrome), cap = new THREE.Mesh(cyl(0.07, 0.05, 20), M.dark);
-    barrel.position.y = 0.33; cap.position.y = 0.64;
-    [barrel, rod, cap].forEach((m) => { m.castShadow = m.receiveShadow = true; g.add(m); });
-    g.position.set(0.2, 0.34, z); g.userData = { rod, z };
-    furnace.add(g);
-    return g;
-  });
+      const h = new Bag();
+      h.add(hotRef, lathe([[0.555, 1.50], [0.552, 1.655], [0.535, 1.685], [0.50, 1.70], [0.455, 1.70], [0.425, 1.69], [0.408, 1.665], [0.40, 1.62]], 72));
+      // spout: a lined trough
+      const u = poly([[-0.17, -0.10], [0.17, -0.10], [0.17, 0.10], [0.105, 0.10], [0.092, 0.03], [0.05, 0.012], [-0.05, 0.012], [-0.092, 0.03], [-0.105, 0.10], [-0.17, 0.10]]);
+      h.add(hotRef, extrude(u, 0.52, 0.006), [0.69, 1.618, 0], [0, Math.PI / 2, 0]);
+      await h.build(body);
+      const sp = new Bag();
+      sp.add(M.dark, rbox(0.5, 0.02, 0.37), [0.69, 1.51, 0]).add(M.dark, rbox(0.5, 0.19, 0.018), [0.69, 1.60, 0.182]).add(M.dark, rbox(0.5, 0.19, 0.018), [0.69, 1.60, -0.182]);
+      await sp.build(body);
+      const c = new THREE.Mesh(lathe([[0, 0.60], [0.30, 0.60], [0.345, 0.615], [0.356, 0.66], [0.40, 0.97], [0.40, 1.625]], 56), crucible);
+      c.receiveShadow = true;
+      body.add(c);
+    }
+    for (const z of [-0.7, 0.7]) {
+      const g = new THREE.Group(), barrel = new THREE.Mesh(cyl(0.062, 0.62, 20), M.yellow), rod = new THREE.Mesh(cyl(0.034, 0.95, 16), M.chrome), cap = new THREE.Mesh(cyl(0.07, 0.05, 20), M.dark);
+      barrel.position.y = 0.33; cap.position.y = 0.64;
+      [barrel, rod, cap].forEach((m) => { m.castShadow = m.receiveShadow = true; g.add(m); });
+      g.position.set(0.2, 0.34, z); g.userData = { rod, z };
+      furnace.add(g); rams.push(g);
+    }
+  };
   const bath = liquid(0), tapStream = stream(0.052, 0.62);
-  await pause();
 
   /* ══ scrap and lifting magnet ════════════════════════════ */
-  const scraps = [];
-  {
+  const scraps = [], magnet = new THREE.Group(); scene.add(magnet);
+  PARTS.charge = async () => {
+    seed = 481224383;
     const L = poly([[0, 0], [0.075, 0], [0.075, 0.009], [0.009, 0.009], [0.009, 0.075], [0, 0.075]]);
     const U = poly([[0, 0], [0.10, 0], [0.10, 0.05], [0.092, 0.05], [0.092, 0.008], [0.008, 0.008], [0.008, 0.05], [0, 0.05]]);
     const bent = new THREE.Shape(); bent.absarc(0, 0, 0.11, 0.2, 2.3, false); bent.absarc(0, 0, 0.098, 2.3, 0.2, true);
@@ -775,41 +921,39 @@ export async function createScene(THREE, canvas, options = {}) {
         delay: (4 - (i % 5)) * 0.07 + rnd() * 0.05,
       };
       furnace.add(m); scraps.push(m);
+      if (i === 0) await soon(mat);
+      await breathe();
     }
-  }
-  const linkGeo = (n, r = 0.021, t = 0.006) => {   // chain hanging down from the origin
+    await magnetParts(); await heapParts(); await spoonParts();
+  };
+  const linkGeo = async (n, r = 0.021, t = 0.006) => {   // chain hanging down from the origin
     const b = [];
     for (let i = 0; i < n; i++) b.push([new THREE.TorusGeometry(r, t, 6, 12), new THREE.Matrix4().compose(V3(0, -i * r * 2.35, 0), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, i % 2 ? Math.PI / 2 : 0, 0)), V3(0.85, 1.42, 1))]);
     return merge(b);
   };
-  const chainBetween = (bag, a, b) => {            // chain in a straight line from a to b
+  const chainBetween = async (bag, a, b) => {      // chain in a straight line from a to b
     const A = V3(...a), B = V3(...b), n = Math.max(2, Math.round(A.distanceTo(B) / 0.0494)), rot = new THREE.Quaternion().setFromUnitVectors(V3(0, -1, 0), B.clone().sub(A).normalize());
-    bag.add(M.steel, linkGeo(n), a, new THREE.Euler().setFromQuaternion(rot).toArray().slice(0, 3), [1, A.distanceTo(B) / (n * 0.0494), 1]);
+    bag.add(M.steel, await linkGeo(n), a, new THREE.Euler().setFromQuaternion(rot).toArray().slice(0, 3), [1, A.distanceTo(B) / (n * 0.0494), 1]);
   };
-  const magnet = new THREE.Group();
-  {
+  const magnetParts = async () => {
     const b = new Bag();
     b.add(M.dark, lathe([[0, 0], [0.10, 0], [0.10, 0.012], [0.30, 0.012], [0.30, 0], [0.40, 0], [0.415, 0.015], [0.415, 0.17], [0.40, 0.19], [0.30, 0.205], [0.12, 0.235], [0, 0.24]], 56));
     b.add(M.yellow, lathe([[0.416, 0.06], [0.424, 0.065], [0.424, 0.115], [0.416, 0.12]], 56));
     for (let i = 0; i < 12; i++) { const a = i / 12 * TAU; b.add(M.dark, rbox(0.26, 0.035, 0.022, 0.006), [Math.cos(a) * 0.26, 0.222, Math.sin(a) * 0.26], [0, -a, -0.13]).add(M.steel, cyl(0.013, 0.02, 6), [Math.cos(a + 0.26) * 0.36, 0.2, Math.sin(a + 0.26) * 0.36]); }
-    for (let i = 0; i < 3; i++) { const a = i / 3 * TAU + 0.5, x = Math.cos(a) * 0.3, z = Math.sin(a) * 0.3; b.add(M.steel, new THREE.TorusGeometry(0.035, 0.011, 8, 16), [x, 0.25, z], [0, -a, 0]); chainBetween(b, [x, 0.28, z], [x * 0.06, 0.78, z * 0.06]); }
+    for (let i = 0; i < 3; i++) { const a = i / 3 * TAU + 0.5, x = Math.cos(a) * 0.3, z = Math.sin(a) * 0.3; b.add(M.steel, new THREE.TorusGeometry(0.035, 0.011, 8, 16), [x, 0.25, z], [0, -a, 0]); await chainBetween(b, [x, 0.28, z], [x * 0.06, 0.78, z * 0.06]); await breathe(); }
     b.add(M.steel, new THREE.TorusGeometry(0.055, 0.013, 8, 20), [0, 0.83, 0]);
     b.add(M.rubber, tube([[0, 0.23, 0], [0.05, 0.4, -0.1], [0.12, 0.8, -0.12], [0.1, 1.4, -0.1], [0.12, 3.4, -0.1]], 0.014, 40, 8));
-    b.build(magnet);
-    scene.add(magnet);
-  }
-
-  await pause();
+    await b.build(magnet);
+  };
 
   /* ══ overhead crane ══════════════════════════════════════ */
-  const crane = new THREE.Group(), hook = new THREE.Group();
+  const crane = new THREE.Group(), hook = new THREE.Group(); scene.add(crane, hook);
   const ropes = [];
-  {
+  PARTS.crane = async () => {
     const b = new Bag();
     for (const x of [-0.42, 0.42]) b.add(M.yellow, rbox(0.26, 0.5, 9.6, 0.015), [x, 5.75, 0.1]);
     b.add(M.dark, rbox(0.95, 0.22, 0.8), [0, 6.05, 0]).add(M.steel, cyl(0.16, 0.7, 24), [0, 6.2, 0], [Math.PI / 2, 0, 0]);
-    b.build(crane, { cast: false });
-    scene.add(crane);
+    await b.build(crane, { cast: false });
     const stripes = document.createElement('canvas'); stripes.width = stripes.height = 64;
     const g = stripes.getContext('2d'); g.fillStyle = '#e2a516'; g.fillRect(0, 0, 64, 64); g.fillStyle = '#17181a';
     for (let i = -64; i < 128; i += 32) { g.beginPath(); g.moveTo(i, 64); g.lineTo(i + 16, 64); g.lineTo(i + 80, 0); g.lineTo(i + 64, 0); g.fill(); }
@@ -820,18 +964,15 @@ export async function createScene(THREE, canvas, options = {}) {
     h.add(M.dark, cyl(0.12, 0.05, 28), [0, 0.46, 0.03], [Math.PI / 2, 0, 0]).add(M.dark, cyl(0.12, 0.05, 28), [0, 0.46, -0.03], [Math.PI / 2, 0, 0]).add(M.steel, cyl(0.03, 0.2, 16), [0, 0.46, 0], [Math.PI / 2, 0, 0]);
     h.add(M.dark, rbox(0.14, 0.07, 0.17, 0.02), [0, 0.235, 0]).add(M.steel, cyl(0.026, 0.1, 16), [0, 0.18, 0]);
     h.add(M.dark, tube([[0, 0.17, 0], [0, 0.11, 0], [0.038, 0.06, 0], [0.056, 0.005, 0], [0.03, -0.045, 0], [-0.02, -0.052, 0], [-0.058, -0.02, 0], [-0.066, 0.03, 0]], 0.021, 40, 12));
-    h.build(hook);
+    await h.build(hook);
     for (const [x, z] of [[-0.1, -0.03], [0.1, -0.03], [-0.1, 0.03], [0.1, 0.03]]) { const r = new THREE.Mesh(cyl(0.0075, 1, 6), M.dark); r.position.set(x, 0, z); hook.add(r); ropes.push(r); }
-    scene.add(hook);
-  }
-
-  await pause();
+  };
 
   /* ══ ladle ═══════════════════════════════════════════════ */
   const ladle = new THREE.Group(), pot = new THREE.Group(), LADLELIP = [0.545, 0.385];
   const lHeat = { value: 0 };
   ladle.add(pot); scene.add(ladle);
-  {
+  PARTS.ladle = async () => {
     const lip = (g) => {                            // pull the rim outwards into a pouring lip
       const P = g.attributes.position;
       for (let i = 0; i < P.count; i++) {
@@ -845,13 +986,15 @@ export async function createScene(THREE, canvas, options = {}) {
     const shell = pbr({ c: 0x3d3a39, m: 0.6, r: 0.6, t: 'rust', s: 1.8, b: 0.6, g: 0.45, sc: 0x4c3326, sa: 0.6, s0: 0.45, s1: 0.75 });
     const lining = pbr({ ...HOT, key: 'lining', c: 0x8f8578, r: 0.95, t: 'sand', s: 1.8, b: 0.75, g: 0.4, sc: 0x2a2522, sa: 0.8, s0: 0.38, s1: 0.7, side: THREE.DoubleSide, u: { uHeat: lHeat },
       body: 'float lr = length(vP.xz); float hh = smoothstep(.47, .37, lr)*.9 + .1; glow = heat(uHeat*hh*(.56 + .26*td.b)) * smoothstep(0., .25, uHeat*hh);' });
+    await soon(lining);
     const b = new Bag();
     b.add(shell, lip(lathe([[0, -0.50], [0.33, -0.50], [0.372, -0.492], [0.39, -0.47], [0.395, -0.44], [0.41, -0.3], [0.425, -0.1], [0.44, 0.1], [0.452, 0.27], [0.457, 0.35], [0.470, 0.352], [0.484, 0.356], [0.488, 0.366], [0.484, 0.378], [0.470, 0.383], [0.44, 0.384]], 84)));
     b.add(lining, lip(lathe([[0.446, 0.378], [0.440, 0.396], [0.425, 0.405], [0.405, 0.403], [0.390, 0.388], [0.384, 0.36], [0.372, 0.2], [0.355, 0], [0.335, -0.22], [0.318, -0.40], [0.30, -0.428], [0, -0.43]], 84)));
+    await breathe();
     for (const [y, r] of [[-0.30, 0.412], [0.17, 0.447]]) b.add(shell, lathe([[r - 0.005, y - 0.03], [r + 0.014, y - 0.028], [r + 0.017, y], [r + 0.014, y + 0.028], [r - 0.005, y + 0.03]], 64));
     for (const s of [-1, 1]) b.add(shell, rbox(0.26, 0.24, 0.07, 0.02), [0, 0.02, s * 0.455]).add(M.steel, cyl(0.052, 0.17, 24), [0, 0, s * 0.545], [Math.PI / 2, 0, 0]);
     for (let i = 0; i < 10; i++) { const a = i / 10 * TAU + 0.3; b.add(shell, cyl(0.013, 0.03, 8), [Math.cos(a) * 0.463, 0.17, Math.sin(a) * 0.463], [0, -a, Math.PI / 2]); }
-    b.build(pot);
+    await b.build(pot);
     const h = new Bag();                            // bail, cross beam, gear box with hand wheel
     for (const s of [-1, 1]) h.add(M.yellow, rbox(0.085, 1.06, 0.034, 0.008), [0, 0.42, s * 0.60]).add(M.steel, cyl(0.075, 0.05, 24), [0, 0, s * 0.60], [Math.PI / 2, 0, 0]).add(M.dark, cyl(0.03, 0.09, 6), [0, 0, s * 0.62], [Math.PI / 2, 0, 0]);
     h.add(M.yellow, rbox(0.12, 0.13, 1.30, 0.012), [0, 0.95, 0]).add(M.steel, rbox(0.055, 0.15, 0.13, 0.02), [0, 1.03, 0]).add(M.steel, new THREE.TorusGeometry(0.052, 0.015, 10, 24), [0, 1.10, 0], [0, 0, 0]);
@@ -859,10 +1002,9 @@ export async function createScene(THREE, canvas, options = {}) {
     h.add(M.dark, new THREE.TorusGeometry(0.155, 0.0125, 10, 40), [0, -0.06, 0.83]);
     for (let i = 0; i < 4; i++) h.add(M.dark, rbox(0.3, 0.018, 0.012, 0.004), [0, -0.06, 0.83], [0, 0, i * Math.PI / 4]);
     h.add(M.bakelite, cyl(0.013, 0.08, 10), [0.11, 0.05, 0.875], [Math.PI / 2, 0, 0]);
-    h.build(ladle);
-  }
+    await h.build(ladle);
+  };
   const ladleMetal = liquid(1), pourStream = stream(0.036, 0.48);
-  await pause();
 
   /* ══ sparks, smoke, flames ═══════════════════════════════
      All of them run in the vertex shader from the clock, so no
@@ -995,26 +1137,22 @@ export async function createScene(THREE, canvas, options = {}) {
 
   /* ══ sampling spoon ══════════════════════════════════════ */
   const spoon = new THREE.Group();
-  const cupHeat = { value: 0 };
-  {
+  const cupHeat = { value: 0 }; spoon.visible = false; scene.add(spoon);
+  const spoonParts = async () => {
     const b = new Bag();
     b.add(M.steel, tube([[0, 0.02, 0.05], [0, 0.10, 0.10], [0, 0.30, 0.26], [0, 1.5, 1.35]], 0.011, 40, 8));
     b.add(M.dark, lathe([[0, -0.055], [0.036, -0.052], [0.050, -0.03], [0.054, 0.03], [0.046, 0.03], [0.042, -0.02], [0, -0.03]], 28));
-    b.build(spoon);
+    await b.build(spoon);
     const m = new THREE.Mesh(new THREE.CircleGeometry(0.047, 28), new THREE.ShaderMaterial({ uniforms: { uH: cupHeat }, vertexShader: 'void main(){ gl_Position = projectionMatrix*modelViewMatrix*vec4(position, 1.); }', fragmentShader: `uniform float uH; ${GLSL_HEAT} void main(){ gl_FragColor = vec4(heat(uH), 1.);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}` }));
     m.rotation.x = -Math.PI / 2; m.position.y = 0.018;
     spoon.add(m);
-    spoon.visible = false;
-    scene.add(spoon);
-  }
-
-  await pause();
+  };
 
   /* ══ laboratory: spectrometer ════════════════════════════ */
   const lab = new THREE.Group(); lab.position.x = LX; scene.add(lab);
   const discs = [], clampArm = new THREE.Group();
   let drawScreen;
-  {
+  PARTS.lab = async () => {
     const white = pbr({ c: 0xb9c3cc, r: 0.6, t: 'metal', s: 0.9, b: 0.06, g: 0.05, env: 0.8 }), top = pbr({ c: 0x8d99a5, r: 0.35, t: 'metal', s: 1.4, b: 0.06, g: 0.08 });
     const b = new Bag();
     b.add(white, new THREE.BoxGeometry(6.4, 3.2, 0.08), [0, 1.6, -0.95]);
@@ -1025,11 +1163,13 @@ export async function createScene(THREE, canvas, options = {}) {
     b.add(M.cabinet, rbox(2.0, 0.06, 0.04), [0, 0.74, 0.33]).add(M.cabinet, rbox(2.0, 0.03, 0.62), [0, 0.2, 0]);
     b.add(M.cabinet, rbox(0.52, 0.52, 0.64, 0.01), [0.68, 0.50, 0]);
     for (let i = 0; i < 3; i++) b.add(M.navy, rbox(0.48, 0.155, 0.02, 0.006), [0.68, 0.33 + i * 0.168, 0.325]).add(M.chrome, rbox(0.16, 0.014, 0.02, 0.004), [0.68, 0.36 + i * 0.168, 0.345]);
+    await breathe();
     // instrument: housing, dark front, spark stand
     b.add(M.cabinet, rbox(0.80, 0.23, 0.66, 0.025), [-0.42, 0.94, -0.02]).add(M.cabinet, rbox(0.80, 0.30, 0.36, 0.03), [-0.42, 1.19, -0.17]);
     b.add(M.navy, rbox(0.805, 0.05, 0.665, 0.012), [-0.42, 0.865, -0.02]).add(M.plastic, rbox(0.34, 0.16, 0.012, 0.005), [-0.60, 1.21, 0.012]);
     b.add(M.steel, rbox(0.26, 0.022, 0.24, 0.006), [-0.25, 1.063, 0.15]).add(M.steel, cyl(0.075, 0.014, 40), [-0.25, 1.081, 0.15]).add(M.dark, cyl(0.018, 0.016, 24), [-0.25, 1.081, 0.15]);
     b.add(M.chrome, cyl(0.011, 0.30, 14), [-0.13, 1.21, 0.07]).add(M.plastic, cyl(0.024, 0.02, 20), [-0.13, 1.07, 0.07]);
+    await breathe();
     // monitor, keyboard, sample tray
     b.add(M.plastic, rbox(0.70, 0.43, 0.03, 0.01), [0.55, 1.17, -0.10], [-0.04, -0.10, 0]).add(M.plastic, rbox(0.05, 0.2, 0.03), [0.555, 0.92, -0.13]).add(M.plastic, rbox(0.24, 0.012, 0.18, 0.005), [0.555, 0.83, -0.09]);
     b.add(M.plastic, rbox(0.44, 0.018, 0.15, 0.006), [0.52, 0.832, 0.2], [0, -0.06, 0]);
@@ -1038,17 +1178,17 @@ export async function createScene(THREE, canvas, options = {}) {
     const ar = lathe([[0, 0], [0.108, 0], [0.112, 0.02], [0.112, 1.22], [0.10, 1.30], [0.065, 1.38], [0.042, 1.42], [0.04, 1.46]], 32);
     b.add(M.navy, ar, [-1.42, 0, -0.45]).add(M.chrome, lathe([[0.034, 1.44], [0.036, 1.52], [0.02, 1.53], [0.02, 1.58], [0, 1.58]], 16), [-1.42, 0, -0.45]);
     b.add(M.chrome, cyl(0.032, 0.02, 20), [-1.36, 1.52, -0.38], [Math.PI / 2, 0, 0.3]).add(M.rubber, tube([[-1.36, 1.5, -0.42], [-1.2, 1.25, -0.5], [-1.0, 1.0, -0.4], [-0.82, 0.96, -0.25]], 0.009, 30, 8));
-    b.build(lab);
+    await b.build(lab);
     const keyRows = new Bag();
     for (let r = 0; r < 4; r++) for (let c = 0; c < 13; c++) keyRows.add(M.dark, new THREE.BoxGeometry(0.025, 0.006, 0.024), [0.355 + c * 0.0275 + r * 0.002, 0.844, 0.15 + r * 0.032 + c * 0.0016]);
-    keyRows.build(lab, { cast: false });
+    await keyRows.build(lab, { cast: false });
     // sample discs: ground face up, with a turning mark
     const dm = pbr({ key: 'disc', c: 0xa9afb4, m: 0.95, r: 0.32, t: 'metal', s: 6, b: 0.25, g: 0.18, body: 'float dr = length(vP.xz); rough = .10*sin(dr*1400.); diffuseColor.rgb *= .92 + .08*sin(dr*900.);' });
     const dg = lathe([[0, -0.009], [0.034, -0.009], [0.036, -0.007], [0.036, 0.007], [0.034, 0.009], [0, 0.009]], 40);
     for (const p of [[0.03, 0.845, 0.20], [0.115, 0.845, 0.235], [0.18, 0.845, 0.19], [-0.25, 1.098, 0.15]]) { const m = new THREE.Mesh(dg, dm); m.position.set(...p); m.castShadow = m.receiveShadow = true; lab.add(m); discs.push(m); }
     const cb = new Bag();
     cb.add(M.chrome, rbox(0.15, 0.018, 0.022, 0.004), [-0.06, 0, 0.04], [0, 0.6, 0]).add(M.chrome, cyl(0.009, 0.10, 14), [-0.12, -0.04, 0.08]).add(M.plastic, cyl(0.017, 0.03, 18), [-0.12, 0.02, 0.08]).add(M.plastic, cyl(0.017, 0.03, 18), [0, 0, 0]);
-    cb.build(clampArm); lab.add(clampArm);
+    await cb.build(clampArm); lab.add(clampArm);
 
     /* screen: every element bar must end inside its green band */
     const cv = document.createElement('canvas'); cv.width = 720; cv.height = 432;
@@ -1075,33 +1215,47 @@ export async function createScene(THREE, canvas, options = {}) {
       tx.needsUpdate = true;
     };
     drawScreen(0);
-  }
+  };
   const flash = new THREE.Mesh(new THREE.SphereGeometry(0.012, 16, 10), new THREE.MeshBasicMaterial({ color: 0xffffff }));
   flash.position.set(LX - 0.25, 1.09, 0.187); flash.visible = false; scene.add(flash);
-  await pause();
 
   /* ══ the casting ═════════════════════════════════════════ */
   const casting = new THREE.Group(), rough = new THREE.Group();   // rough: risers and gates, in the mould frame
+  casting.add(rough); scene.add(casting);
+  const risers = [], stubs = [];
+  let gateMesh, castFine;
   const cu = { uClean: { value: -1 }, uGround: { value: new THREE.Vector3() }, uCut: { value: new THREE.Vector3() }, uMark: { value: null } };
-  {
-    /* raised letters on the front of the body, as on a real pattern */
-    const cv = document.createElement('canvas'); cv.width = 256; cv.height = 128;
-    const g = cv.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 256, 128);
-    g.fillStyle = '#fff'; g.font = '900 78px Montserrat, Arial Black, Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    // the letters are drawn outside the canvas and only their soft shadow falls on it (Safari has no canvas filter)
-    g.shadowColor = '#fff'; g.shadowBlur = 4; g.shadowOffsetX = 400; g.fillText('MTC', 128 - 400, 68);
-    const t = new THREE.CanvasTexture(cv); t.anisotropy = 4; cu.uMark.value = t;
-  }
-  const castBody = /* glsl */`
+  /* The surfaces of the casting are calculated by a second processor core while
+     the page goes on. Where that is not possible, it is done here in small pieces. */
+  let surfaces = null;
+  const castingReady = () => surfaces ||= new Promise((done, fail) => {
+    const helper = new Worker(import.meta.url, { type: 'module' }), fine = tier > 1;
+    const end = (f, value) => { clearTimeout(limit); helper.terminate(); f(value); };
+    const limit = setTimeout(() => end(fail), 10000);
+    helper.onmessage = (e) => end(done, e.data);
+    helper.onerror = () => end(fail);
+    helper.postMessage(fine);
+  }).catch(() => castingSurfaces(tier > 1));
+  PARTS.casting = async () => {
+    {
+      /* raised letters on the front of the body, as on a real pattern */
+      const cv = document.createElement('canvas'); cv.width = 256; cv.height = 128;
+      const g = cv.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 256, 128);
+      g.fillStyle = '#fff'; g.font = '900 78px Montserrat, Arial Black, Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      // the letters are drawn outside the canvas and only their soft shadow falls on it (Safari has no canvas filter)
+      g.shadowColor = '#fff'; g.shadowBlur = 4; g.shadowOffsetX = 400; g.fillText('MTC', 128 - 400, 68);
+      const t = new THREE.CanvasTexture(cv); t.anisotropy = 4; cu.uMark.value = t;
+    }
+    const castBody = /* glsl */`
     float big = texture2D(tD, tp.xy*.29 + tp.z*.17 + .2).a;
     float sandy = smoothstep(.56, .92, td.a*.35 + big*.35 + td.b*.42);
     vec3 scale = mix(vec3(.074, .068, .064), vec3(.112, .092, .079), big) * mix(.68, 1.30, td.b);
     scale = mix(scale, vec3(.27, .215, .155)*mix(.7, 1.2, td.b), sandy*.55);
     vec3 blast = vec3(.335, .340, .345) * mix(.84, 1.13, td.b) * mix(.94, 1.05, big);`;
-  const castMat = pbr({
-    key: 'cast', c: 0xffffff, m: 1, r: 0.6, t: 'cast', s: 3.6, b: 0.5, g: 0.0, u: cu,
-    head: 'uniform float uClean; uniform vec3 uGround, uCut; uniform sampler2D uMark; float cl, gr;',
-    body: /* glsl */`${castBody}
+    const castMat = pbr({
+      key: 'cast', c: 0xffffff, m: 1, r: 0.6, t: 'cast', s: 3.6, b: 0.5, g: 0.0, u: cu,
+      head: 'uniform float uClean; uniform vec3 uGround, uCut; uniform sampler2D uMark; float cl, gr;',
+      body: /* glsl */`${castBody}
       cl = smoothstep(-.05, .05, uClean - (.43 - vP.y)/.68 + (texture2D(tD, vP.xy*1.7 + vP.z).a - .5)*.30);
       vec2 e = vec2(abs(vP.x) - .4125, vP.y);
       float side = vP.x > 0. ? uGround.x : uGround.y;
@@ -1113,86 +1267,49 @@ export async function createScene(THREE, canvas, options = {}) {
       float band = exp(-sq((vP.z + .245)/.02))*step(abs(abs(vP.x) - .4125), .075);
       glow = heat((vP.x > 0. ? uCut.x : uCut.y)*band*.80) + heat(uCut.z*exp(-sq((vP.x + .455)/.018))*smoothstep(.12, .05, length(vP.yz - vec2(0., .172)))*.8);
       diffuseColor.rgb *= 1. - .85*smoothstep(0., .25, glow.r);`,
-    metal: 'metalnessFactor = mix(mix(.35, .80, cl), .95, gr*(1. - cl*.7));',
-    bump: /* glsl */`
+      metal: 'metalnessFactor = mix(mix(.35, .80, cl), .95, gr*(1. - cl*.7));',
+      bump: /* glsl */`
       pert *= mix(1.25, .8, cl)*(1. - gr*.7);
       if (vP.z > .1 && abs(vP.x) < .115 && abs(vP.y) < .06) {
         vec2 mu = vec2(vP.x/.23 + .5, (vP.y + .01)/.115 + .5); float e = 1./200.;
         float m0 = texture2D(uMark, mu).r;
         pert.xy += vec2(m0 - texture2D(uMark, mu + vec2(e, 0.)).r, m0 - texture2D(uMark, mu + vec2(0., e*2.)).r)*2.2;
       }`,
-  });
-  const roughMat = pbr({
-    key: 'rough', c: 0xffffff, m: 1, r: 0.88, t: 'cast', s: 3.6, b: 0.65, g: 0.0, u: cu, head: 'uniform vec3 uCut;',
-    body: /* glsl */`${castBody}
+    });
+    const roughMat = pbr({
+      key: 'rough', c: 0xffffff, m: 1, r: 0.88, t: 'cast', s: 3.6, b: 0.65, g: 0.0, u: cu, head: 'uniform vec3 uCut;',
+      body: /* glsl */`${castBody}
       diffuseColor.rgb = scale;
       float cut = exp(-sq((vP.y - .25)/.016))*step(abs(abs(vP.x) - .4125), .1);
       glow = heat((vP.x > 0. ? uCut.x : uCut.y)*cut*.92) + heat(uCut.z*exp(-sq((vP.x + .462)/.02))*step(vP.y, 0.)*.9);
       diffuseColor.rgb *= 1. - .85*smoothstep(0., .25, glow.r);`,
-    metal: 'metalnessFactor = .35;',
-  });
-  /* The body is a mesh of small squares, which leaves round edges slightly
-     toothed. Each flange therefore gets its own ring-shaped skin, laid a
-     hair above the body along the rim, both faces and the bore edge. */
-  function rims(f, r, seg) {
-    const prof = (R, B) => {
-      const p = [[R * 0.80, -0.0265], [R * 0.82, -0.030], [R - r - 0.012, -0.030], [R - r - 0.002, -0.030]];
-      for (let i = 0; i <= 6; i++) { const a = -Math.PI / 2 + i / 6 * Math.PI / 2; p.push([R - r + r * Math.cos(a), -0.030 + r + r * Math.sin(a)]); }
-      for (let i = 0; i <= 6; i++) { const a = i / 6 * Math.PI / 2; p.push([R - r + r * Math.cos(a), 0.030 - r + r * Math.sin(a)]); }
-      p.push([R - r - 0.002, 0.030], [R - r - 0.012, 0.030], [B + 0.026, 0.030], [B + 0.012, 0.030], [B + 0.007, 0.0295], [B + 0.004, 0.028], [B + 0.0015, 0.025], [B + 0.0003, 0.021], [B, 0.016], [B, 0.004], [B + 0.004, 0.001]);
-      return p;
-    };
-    const P = [], N = [], I = [], e = 0.0008, at = [
-      (q, a, c, s) => [0.4125 + a, q * c, q * s], (q, a, c, s) => [-0.4125 - a, q * c, q * s], (q, a, c, s) => [q * c, 0.375 + a, q * s]];
-    at.forEach((to, k) => {
-      const p = prof(k < 2 ? 0.235 : 0.222, k < 2 ? 0.100 : 0.098), m = p.length, base = P.length / 3;
-      for (let i = 0; i <= seg; i++) p.forEach(([q, a], j) => {
-        const w = i / seg * TAU, v = to(q, a, Math.cos(w), Math.sin(w)), end = j === 0 || j === m - 1;
-        let g;
-        for (let n = 0; n < 3; n++) {
-          const [x, y, z] = v;
-          g = [f(x + e, y, z) - f(x - e, y, z), f(x, y + e, z) - f(x, y - e, z), f(x, y, z + e) - f(x, y, z - e)];
-          const l = Math.hypot(...g) || 1; g = g.map((u) => u / l);
-          if (n < 2) { const d = clamp(f(x, y, z) - (end ? -0.003 : 0.0008), -0.01, 0.01); for (let u = 0; u < 3; u++) v[u] -= g[u] * d; }
-        }
-        P.push(...v); N.push(...g);
-      });
-      for (let i = 0; i < seg; i++) for (let j = 0; j < m - 1; j++) {
-        const o = base + i * m + j, q = [o, o + m, o + m + 1, o + 1];
-        if (k === 0) I.push(q[0], q[1], q[2], q[0], q[2], q[3]); else I.push(q[0], q[2], q[1], q[0], q[3], q[2]);
-      }
+      metal: 'metalnessFactor = .35;',
     });
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P), 3));
-    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(N), 3));
-    g.setIndex(I);
-    return g;
-  }
-  const still = new THREE.Matrix4();
-  const withRims = (g, f, r, seg) => merge([[g, still], [rims(f, r, seg), still]]);
+    await soon(castMat, roughMat);
 
-  const castGeo = await skin(sdBody, [-0.47, -0.25, -0.25], [0.47, 0.43, 0.25], tier > 1 ? 0.0105 : 0.0125);
-  const castFine = withRims(castGeo, sdBody, 0.014, tier > 1 ? 112 : 88);
-  const gateGeo = await skin(sdGate, [-0.88, -0.24, -0.12], [-0.42, 0.61, 0.12], 0.0115);
-  const riserGeo = lathe([[0.050, 0.205], [0.0455, 0.238], [0.045, 0.262], [0.050, 0.280], [0.066, 0.292], [0.079, 0.302], [0.083, 0.318], [0.083, 0.498], [0.079, 0.510], [0.066, 0.512], [0.045, 0.500], [0.02, 0.482], [0, 0.476]], 48);
-  const stubGeo = lathe([[0.054, 0.200], [0.048, 0.236], [0.046, 0.250], [0.043, 0.253], [0, 0.254]], 36);
-  const risers = [], stubs = [];
-  let gateMesh;
-  {
-    const body = new THREE.Mesh(castFine, castMat);
-    body.castShadow = body.receiveShadow = true;
-    casting.add(body);
-    rough.rotation.x = -Math.PI / 2;                 // mould frame inside the upright frame
-    casting.add(rough);
-    for (const s of [1, -1]) {
-      const place = (geo) => { const g = geo.clone(); g.translate(s * 0.4125, 0, 0); const m = new THREE.Mesh(g, roughMat); m.castShadow = m.receiveShadow = true; rough.add(m); return m; };
-      risers.push(place(riserGeo)); stubs.push(place(stubGeo));
+    const solid = await castingReady(), still = new THREE.Matrix4();
+    const [bodyGeo, rimGeo, gateGeo] = [solid.body, solid.rims, solid.gate].map(({ position, normal, index }) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(position, 3)); g.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+      g.setIndex(new THREE.BufferAttribute(index, 1));
+      return g;
+    });
+    castFine = await merge([[bodyGeo, still], [rimGeo, still]]);
+    const riserGeo = lathe([[0.050, 0.205], [0.0455, 0.238], [0.045, 0.262], [0.050, 0.280], [0.066, 0.292], [0.079, 0.302], [0.083, 0.318], [0.083, 0.498], [0.079, 0.510], [0.066, 0.512], [0.045, 0.500], [0.02, 0.482], [0, 0.476]], 48);
+    const stubGeo = lathe([[0.054, 0.200], [0.048, 0.236], [0.046, 0.250], [0.043, 0.253], [0, 0.254]], 36);
+    {
+      const body = new THREE.Mesh(castFine, castMat);
+      body.castShadow = body.receiveShadow = true;
+      casting.add(body);
+      rough.rotation.x = -Math.PI / 2;                 // mould frame inside the upright frame
+      for (const s of [1, -1]) {
+        const place = (geo) => { const g = geo.clone(); g.translate(s * 0.4125, 0, 0); const m = new THREE.Mesh(g, roughMat); m.castShadow = m.receiveShadow = true; rough.add(m); return m; };
+        risers.push(place(riserGeo)); stubs.push(place(stubGeo));
+      }
+      gateMesh = new THREE.Mesh(gateGeo, roughMat); gateMesh.castShadow = gateMesh.receiveShadow = true; rough.add(gateMesh);
     }
-    gateMesh = new THREE.Mesh(gateGeo, roughMat); gateMesh.castShadow = gateMesh.receiveShadow = true; rough.add(gateMesh);
-    scene.add(casting);
-  }
+  };
   const lying = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0));
-  await pause();
 
   /* ══ CO₂ sand mould on the knock-out grid ════════════════ */
   const mould = new THREE.Group(); mould.position.set(MX, PART, 0); scene.add(mould);
@@ -1202,16 +1319,19 @@ export async function createScene(THREE, canvas, options = {}) {
   const slings = new THREE.Group(); flasks.add(slings);
   const su = { uLevel: { value: -1 }, uSolid: { value: 0 }, uCam: { value: V3(0, 0, 5) }, uRip: { value: 0 } };
   let capFront;
-  {
+  PARTS.grid = async () => {
     const grid = new Bag();                          // table: heavy bars with gaps, sand falls through
     for (let i = 0; i < 20; i++) grid.add(M.dark, rbox(0.062, 0.09, 1.56, 0.01), [MX + SX - 1.045 + i * 0.11, DECK - 0.045, 0]);
     for (const z of [-0.74, 0.74]) grid.add(M.frame, rbox(2.24, 0.17, 0.09, 0.012), [MX + SX, DECK - 0.10, z]);
     for (const x of [-1.06, 1.06]) { grid.add(M.frame, rbox(0.09, 0.17, 1.56, 0.012), [MX + SX + x, DECK - 0.10, 0]); for (const z of [-0.70, 0.70]) grid.add(M.frame, rbox(0.11, 0.30, 0.11, 0.012), [MX + SX + x * 0.97, 0.15, z]).add(M.dark, rbox(0.2, 0.02, 0.2), [MX + SX + x * 0.97, 0.012, z]); }
-    grid.build(scene);
-
+    await grid.build(scene);
+  };
+  PARTS.mould = async () => {
     const fl = pbr({ c: 0x56606a, m: 0.5, r: 0.55, t: 'rust', s: 1.5, b: 0.4, g: 0.3, sc: 0x5b3420, sa: 0.7, s0: 0.55, s1: 0.85, clip: [cutPlane], side: THREE.DoubleSide, key: 'flask', body: 'if (!gl_FrontFacing) { diffuseColor.rgb = vec3(.10, .11, .12); rough = .2; }' }); fl.clipShadows = true;
+    await soon(fl, depth({ side: THREE.DoubleSide, clippingPlanes: [cutPlane] }));
     const b = new Bag(), w = BX1 - BX0, d = BZ * 2;
     for (const [y0, y1] of [[-0.40, -0.004], [0.004, 0.515]]) {
+      await breathe();
       const h = y1 - y0, y = (y0 + y1) / 2;
       for (const z of [-BZ + 0.011, BZ - 0.011]) b.add(fl, rbox(w, h, 0.022, 0.004), [SX, y, z]);
       for (const x of [BX0 + 0.011, BX1 - 0.011]) b.add(fl, rbox(0.022, h, d, 0.004), [x, y, 0]);
@@ -1220,11 +1340,12 @@ export async function createScene(THREE, canvas, options = {}) {
       for (const s of [-1, 1]) { b.add(fl, cyl(0.032, 0.11, 20), [SX + s * (w / 2 + 0.05), y, 0.26], [0, 0, Math.PI / 2]).add(fl, cyl(0.032, 0.11, 20), [SX + s * (w / 2 + 0.05), y, -0.26], [0, 0, Math.PI / 2]).add(fl, cyl(0.046, 0.016, 20), [SX + s * (w / 2 + 0.105), y, 0.26], [0, 0, Math.PI / 2]).add(fl, cyl(0.046, 0.016, 20), [SX + s * (w / 2 + 0.105), y, -0.26], [0, 0, Math.PI / 2]); }
     }
     for (const s of [-1, 1]) for (const z of [-0.42, 0.42]) b.add(fl, cyl(0.014, 0.16, 14), [SX + s * (w / 2 + 0.034), 0, z]).add(fl, rbox(0.09, 0.05, 0.12, 0.008), [SX + s * (w / 2 + 0.045), -0.035, z]).add(fl, rbox(0.09, 0.05, 0.12, 0.008), [SX + s * (w / 2 + 0.045), 0.035, z]);
-    b.build(flasks);
+    await breathe();
+    await b.build(flasks);
     const cs = new Bag();
-    for (const x of [-1, 1]) for (const z of [-0.26, 0.26]) chainBetween(cs, [SX + x * (w / 2 + 0.08), 0.28, z], [SX + x * 0.02, 1.42, 0]);
+    for (const x of [-1, 1]) for (const z of [-0.26, 0.26]) await chainBetween(cs, [SX + x * (w / 2 + 0.08), 0.28, z], [SX + x * 0.02, 1.42, 0]);
     cs.add(M.steel, new THREE.TorusGeometry(0.055, 0.013, 8, 20), [SX, 1.47, 0]);
-    cs.build(slings);
+    await cs.build(slings);
 
     /* sand faces: cope top and the cut face, both painted from the distance functions */
     const head = /* glsl */`${GLSL_SDF}
@@ -1277,17 +1398,19 @@ export async function createScene(THREE, canvas, options = {}) {
       m.extensions = { derivatives: true };
       return m;
     };
+    await breathe();
     capFront = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.915), mk(true));
     capFront.position.set(0, 0, 0); capFront.geometry.translate(SX, 0.0575, 0); capFront.receiveShadow = true; capFront.visible = false;
     mould.add(capFront);
     const tg = new THREE.PlaneGeometry(w - 0.04, d - 0.04); tg.rotateX(-Math.PI / 2); tg.translate(SX, 0.5145, 0);
-    const topFace = new THREE.Mesh(tg, mk(false)); topFace.receiveShadow = true;
+    const topFace = new THREE.Mesh(tg, mk(false)); await soon(capFront.material, topFace.material); await breathe();
+    topFace.receiveShadow = true;
     const cup = new THREE.Mesh(lathe([[0.045, 0.512], [0.050, 0.520], [0.066, 0.545], [0.090, 0.588], [0.100, 0.594], [0.112, 0.590], [0.120, 0.575], [0.134, 0.512]], 48), pbr({ c: 0x9b8262, r: 1, t: 'sand', s: 1.8, b: 0.9, g: 0.38, sc: 0x7b6449, sa: 0.6, s0: 0.4, s1: 0.75, env: 0.7, clip: [cutPlane], side: THREE.DoubleSide }));
     cup.position.x = -0.74; cup.castShadow = cup.receiveShadow = true; cup.material.clipShadows = true;
     const sb = new THREE.Mesh(new THREE.BoxGeometry(w - 0.05, 0.9, d - 0.05), M.sand); sb.position.set(SX, 0.055, 0); sb.visible = false;
     sandTop.add(topFace, cup, sb);
     sandTop.userData = { block: sb, topFace, cup };
-  }
+  };
   /* glowing metal in the pouring cup and in the open risers */
   const cupMetal = new THREE.Mesh(new THREE.CircleGeometry(0.078, 40), new THREE.ShaderMaterial({
     uniforms: { uTime: time, uN: { value: NOISE }, uT: { value: 1 } },
@@ -1295,11 +1418,12 @@ export async function createScene(THREE, canvas, options = {}) {
     fragmentShader: `uniform float uTime, uT; uniform sampler2D uN; varying vec2 vQ; ${GLSL_HEAT} void main(){ float n = texture2D(uN, vQ*3. + uTime*vec2(.10, .07)).b; gl_FragColor = vec4(heat(uT*(.88 + .2*n)), 1.);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}`,
   }));
   cupMetal.rotation.x = -Math.PI / 2; cupMetal.visible = false; mould.add(cupMetal);
-  await pause();
 
   /* ══ sand lumps: the block is broken into irregular pieces ═ */
   const lumps = { t: -1 };
-  {
+  const loose = new THREE.Group(); loose.visible = false; scene.add(loose);   // sand left on and under the grid
+  PARTS.lumps = async () => {
+    seed = -1452164127;
     const lo = [BX0 + 0.024, -0.385, -BZ + 0.024], hi = [BX1 - 0.024, 0.512, BZ - 0.024], S = [];
     for (let i = 0; i < 6; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 4; k++) S.push([lerp(lo[0], hi[0], (i + 0.5 + rr(-0.42, 0.42)) / 6), lerp(lo[1], hi[1], (j + 0.5 + rr(-0.42, 0.42)) / 3), lerp(lo[2], hi[2], (k + 0.5 + rr(-0.42, 0.42)) / 4)]);
     const box = () => { const [a, b, c] = lo, [d, e, f] = hi; return [[[a, b, c], [a, b, f], [a, e, f], [a, e, c]], [[d, b, c], [d, e, c], [d, e, f], [d, b, f]], [[a, b, c], [d, b, c], [d, b, f], [a, b, f]], [[a, e, c], [a, e, f], [d, e, f], [d, e, c]], [[a, b, c], [a, e, c], [d, e, c], [d, b, c]], [[a, b, f], [d, b, f], [d, e, f], [a, e, f]]]; };
@@ -1322,10 +1446,11 @@ export async function createScene(THREE, canvas, options = {}) {
       return out;
     };
     const P = [], N = [], F = [], I = [], id = [], info = [];
-    S.forEach((s, i) => {
+    for (const [i, s] of S.entries()) {
+      await breathe();
       let f = box();
       S.forEach((t, j) => { if (j !== i && f.length) { const n = [t[0] - s[0], t[1] - s[1], t[2] - s[2]]; f = cut(f, n, dot([(t[0] + s[0]) / 2, (t[1] + s[1]) / 2, (t[2] + s[2]) / 2], n)); } });
-      if (!f.length) return;
+      if (!f.length) continue;
       const all = f.flat(), c = [0, 1, 2].map((k) => all.reduce((q, p) => q + p[k], 0) / all.length), n = info.length;
       for (const g of f) {
         const nn = V3(0, 0, 0), base = P.length / 3;
@@ -1344,7 +1469,7 @@ export async function createScene(THREE, canvas, options = {}) {
         else if (L.off && Math.abs(xh) < 1.34 && Math.abs(zh) < 0.98) L.v[0] = (Math.sign(xh) * rr(1.34, 1.6) + SX - c[0]) / th;
       }
       info.push(L);
-    });
+    }
     const g = new THREE.BufferGeometry();
     const pos = new THREE.BufferAttribute(new Float32Array(P), 3), nor = new THREE.BufferAttribute(new Float32Array(N), 3); pos.setUsage(THREE.DynamicDrawUsage); nor.setUsage(THREE.DynamicDrawUsage);
     g.setAttribute('position', pos); g.setAttribute('normal', nor);
@@ -1375,26 +1500,21 @@ export async function createScene(THREE, canvas, options = {}) {
       }
       pos.needsUpdate = nor.needsUpdate = true;
     };
-  }
-  /* loose sand left on and under the grid */
-  const loose = new THREE.Group(); scene.add(loose);
-  {
+    await breathe();
     const mound = (r, h, sx, sz) => { const g = new THREE.SphereGeometry(1, 56, 20, 0, TAU, 0, Math.PI / 2), p = g.attributes.position; for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i), y = p.getY(i), n = 1 + 0.10 * Math.sin(x * 7 + z * 5) + 0.08 * Math.sin(z * 11 - x * 6) + 0.05 * Math.sin(x * 19 + z * 17); p.setXYZ(i, x * r * sx * n, Math.pow(y, 1.6) * h * n, z * r * sz * n); } g.computeVertexNormals(); return g; };
     const a = new THREE.Mesh(mound(0.56, 0.13, 1.2, 0.72), M.sand), b = new THREE.Mesh(mound(0.9, 0.24, 1.1, 0.75), M.sand);
     a.position.set(MX + SX + 0.05, DECK - 0.03, 0); b.position.set(MX + SX, 0, 0);
     [a, b].forEach((m) => { m.receiveShadow = m.castShadow = true; loose.add(m); });
-    loose.visible = false;
-  }
-  await pause();
+  };
 
   /* ══ gas-cutting torch ═══════════════════════════════════ */
-  const torch = new THREE.Group();
+  const torch = new THREE.Group(); torch.visible = false; scene.add(torch);
   const jet = new THREE.Mesh(new THREE.ConeGeometry(0.011, 0.15, 20, 1, true), new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, side: THREE.DoubleSide, uniforms: { uTime: time },
     vertexShader: 'varying float vY; varying vec3 vNv, vVv; void main(){ vY = position.y/.15 + .5; vec4 mv = modelViewMatrix*vec4(position, 1.); vNv = normalMatrix*normal; vVv = -mv.xyz; gl_Position = projectionMatrix*mv; }',
     fragmentShader: `uniform float uTime; varying float vY; varying vec3 vNv, vVv; void main(){ float f = abs(dot(normalize(vNv), normalize(vVv))); vec3 c = mix(vec3(.9, 1.6, 3.2), vec3(.25, .5, 1.7), vY)*pow(f, 1.4)*(1. - vY*.7)*(.9 + .1*sin(uTime*90.)); gl_FragColor = vec4(c, 1.);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}`,
   }));
-  {
+  PARTS.tools = async () => {
     const brass = pbr({ c: 0xb58a3c, m: 0.95, r: 0.3, t: 'metal', s: 4, b: 0.2, g: 0.15 }), red = pbr({ c: 0x8c1f1c, r: 0.6, t: 'metal', s: 3, b: 0.2, g: 0.1 }), blue = pbr({ c: 0x1c4c9c, r: 0.6, t: 'metal', s: 3, b: 0.2, g: 0.1 });
     const b = new Bag();                             // nozzle tip at the origin, points to -z
     b.add(brass, lathe([[0, 0], [0.006, 0], [0.010, 0.012], [0.013, 0.05], [0.013, 0.085], [0.018, 0.088], [0.018, 0.115], [0, 0.115]], 20), [0, 0, 0.012], [Math.PI / 2, 0, 0]);
@@ -1402,35 +1522,33 @@ export async function createScene(THREE, canvas, options = {}) {
     for (const [x, y] of [[-0.012, 0.012], [0.012, 0.012], [0, -0.012]]) b.add(brass, tube([[x, y, 0.15], [x + 0.03, y + 0.03, 0.18], [x * 1.4 + 0.26, y + 0.19, 0.34]], 0.0055, 24, 8));
     b.bar(M.plastic, [0.25, 0.185, 0.335], [0.42, 0.29, 0.44], 0.042, 0.036, 0.012).add(brass, cyl(0.014, 0.03, 10), [0.30, 0.25, 0.37]);
     b.add(red, tube([[0.42, 0.285, 0.44], [0.55, 0.32, 0.53], [0.70, 0.12, 0.66], [0.85, -0.5, 0.75], [1.3, -0.9, 0.7]], 0.011, 40, 8)).add(blue, tube([[0.42, 0.30, 0.43], [0.56, 0.35, 0.50], [0.74, 0.14, 0.60], [0.92, -0.48, 0.66], [1.4, -0.9, 0.58]], 0.011, 40, 8));
-    b.build(torch);
+    await b.build(torch);
     jet.rotation.x = -Math.PI / 2; jet.position.z = -0.075; torch.add(jet);
-    torch.visible = false; scene.add(torch);
-  }
-
-  await pause();
+    await grinderParts();
+  };
 
   /* ══ swing-frame grinder ═════════════════════════════════ */
-  const grinder = new THREE.Group(), wheel = new THREE.Group();
-  {
+  const grinder = new THREE.Group(), wheel = new THREE.Group(); grinder.visible = false; scene.add(grinder);
+  const grinderParts = async () => {
     const b = new Bag();                             // wheel centre at the origin, frame runs to +x
     const arc = (r0, r1, a0, a1) => { const s = new THREE.Shape(); s.absarc(0, 0, r1, a0, a1, false); s.absarc(0, 0, r0, a1, a0, true); s.closePath(); return s; };
     b.add(M.yellow, extrude(arc(0.186, 0.200, -0.5, 3.0), 0.095, 0.002), [0, 0, 0]).add(M.yellow, extrude(arc(0.0, 0.200, -0.5, 3.0), 0.008, 0.001), [0, 0, 0.046]).add(M.yellow, extrude(arc(0.0, 0.200, -0.5, 3.0), 0.008, 0.001), [0, 0, -0.046]);
     b.add(M.steel, cyl(0.022, 0.20, 18), [0, 0, 0], [Math.PI / 2, 0, 0]).add(M.steel, cyl(0.042, 0.03, 6), [0, 0, 0.062], [Math.PI / 2, 0, 0]);
     b.bar(M.frame, [0.10, 0.07, -0.085], [1.55, 0.30, -0.085], 0.07, 0.05, 0.01).bar(M.frame, [0.10, 0.07, 0.085], [1.55, 0.30, 0.085], 0.07, 0.05, 0.01).add(M.frame, rbox(0.08, 0.08, 0.22, 0.012), [0.24, 0.092, 0]).add(M.frame, rbox(0.32, 0.03, 0.26, 0.01), [1.40, 0.31, 0]);
+    await breathe();
     b.add(M.navy, cyl(0.115, 0.30, 32), [1.40, 0.44, 0], [Math.PI / 2, 0, 0]);
     for (let i = 0; i < 14; i++) { const a = i / 14 * TAU; b.add(M.navy, rbox(0.012, 0.03, 0.28, 0.003), [1.40 + Math.cos(a) * 0.123, 0.44 + Math.sin(a) * 0.123, 0], [0, 0, a - Math.PI / 2]); }
     b.add(M.plastic, cyl(0.12, 0.04, 32), [1.40, 0.44, -0.17], [Math.PI / 2, 0, 0]).add(M.navy, rbox(0.12, 0.09, 0.12, 0.01), [1.40, 0.58, 0.02]);
     b.bar(M.dark, [0.0, 0.0, -0.135], [1.40, 0.44, -0.135], 0.15, 0.045, 0.02);
     b.add(M.steel, cyl(0.014, 0.62, 14), [0.34, 0.12, 0.18], [Math.PI / 2, 0, 0]).add(M.rubber, cyl(0.021, 0.15, 14), [0.34, 0.12, 0.42], [Math.PI / 2, 0, 0]).add(M.rubber, cyl(0.021, 0.13, 14), [0.34, 0.12, -0.10], [Math.PI / 2, 0, 0]);
-    b.add(M.steel, new THREE.TorusGeometry(0.035, 0.010, 8, 16), [0.86, 0.265, 0]).add(M.steel, linkGeo(46), [0.86, 3.05, 0]).add(M.frame, rbox(0.05, 0.05, 0.20), [0.86, 0.215, 0]);
+    b.add(M.steel, new THREE.TorusGeometry(0.035, 0.010, 8, 16), [0.86, 0.265, 0]).add(M.steel, await linkGeo(46), [0.86, 3.05, 0]).add(M.frame, rbox(0.05, 0.05, 0.20), [0.86, 0.215, 0]);
     b.add(M.rubber, tube([[1.40, 0.62, 0.02], [1.36, 0.8, 0.06], [1.05, 1.0, 0.05], [0.90, 1.4, 0.02], [0.89, 3.0, 0]], 0.010, 40, 8));
-    b.build(grinder);
+    await b.build(grinder);
     const wm = pbr({ key: 'wheel', c: 0x4c4642, r: 0.95, t: 'sand', s: 7, b: 1, g: 0.6, sc: 0x15130f, sa: 0.6, s0: 0.45, s1: 0.6, u: cu, head: '', body: 'glow = heat(.0);' });
     const w = new THREE.Mesh(lathe([[0.022, -0.022], [0.155, -0.022], [0.170, -0.019], [0.170, 0.019], [0.155, 0.022], [0.022, 0.022]], 56), wm); w.rotation.x = Math.PI / 2; w.castShadow = true;
     const label = new THREE.Mesh(new THREE.RingGeometry(0.045, 0.085, 40), new THREE.MeshStandardMaterial({ color: 0x9c3b22, roughness: 0.8 })); label.position.z = 0.0226;
     wheel.add(w, label); grinder.add(wheel);
-    grinder.visible = false; scene.add(grinder);
-  }
+  };
 
   /* tables darken where the two flanges of the casting rest on them */
   const spin = { value: 0 };
@@ -1439,53 +1557,50 @@ export async function createScene(THREE, canvas, options = {}) {
       float dark = max(max(.97*exp(-a*17.), .60*exp(-a*6.5)), .55*exp(-w*w*6.)) * step(.40, vP.y);
       occ = 1. - dark; }` };
 
-  await pause();
-
   /* ══ shot-blast chamber ══════════════════════════════════ */
   const chamber = new THREE.Group(); chamber.position.x = BX; scene.add(chamber);
   const table = new THREE.Group(); chamber.add(table);
-  {
+  PARTS.chamber = async () => {
     const liner = pbr({ c: 0x6d6a66, m: 0.75, r: 0.5, t: 'cast', s: 1.1, b: 0.75, g: 0.45, sc: 0x40332b, sa: 0.6, s0: 0.5, s1: 0.8, env: 0.8 });
     const b = new Bag();
-    for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) { b.add(liner, rbox(0.60, 0.72, 0.05, 0.01), [-0.93 + i * 0.62, 0.42 + j * 0.74, -0.98]); for (const [u, v] of [[-0.22, -0.27], [0.22, -0.27], [-0.22, 0.27], [0.22, 0.27]]) b.add(M.steel, cyl(0.017, 0.016, 6), [-0.93 + i * 0.62 + u, 0.42 + j * 0.74 + v, -0.95], [Math.PI / 2, 0, 0]); }
-    for (const s of [-1, 1]) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { b.add(liner, rbox(0.05, 0.72, 0.60, 0.01), [s * 1.26, 0.42 + j * 0.74, -0.66 + i * 0.62]); for (const [u, v] of [[-0.22, -0.27], [0.22, -0.27], [-0.22, 0.27], [0.22, 0.27]]) b.add(M.steel, cyl(0.017, 0.016, 6), [s * 1.232, 0.42 + j * 0.74 + v, -0.66 + i * 0.62 + u], [0, 0, Math.PI / 2]); }
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) { await breathe(); b.add(liner, rbox(0.60, 0.72, 0.05, 0.01), [-0.93 + i * 0.62, 0.42 + j * 0.74, -0.98]); for (const [u, v] of [[-0.22, -0.27], [0.22, -0.27], [-0.22, 0.27], [0.22, 0.27]]) b.add(M.steel, cyl(0.017, 0.016, 6), [-0.93 + i * 0.62 + u, 0.42 + j * 0.74 + v, -0.95], [Math.PI / 2, 0, 0]); }
+    for (const s of [-1, 1]) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { await breathe(); b.add(liner, rbox(0.05, 0.72, 0.60, 0.01), [s * 1.26, 0.42 + j * 0.74, -0.66 + i * 0.62]); for (const [u, v] of [[-0.22, -0.27], [0.22, -0.27], [-0.22, 0.27], [0.22, 0.27]]) b.add(M.steel, cyl(0.017, 0.016, 6), [s * 1.232, 0.42 + j * 0.74 + v, -0.66 + i * 0.62 + u], [0, 0, Math.PI / 2]); }
     b.add(M.frame, rbox(0.17, 2.55, 0.17, 0.015), [-1.36, 1.27, 0.93]).add(M.frame, rbox(0.17, 2.55, 0.17, 0.015), [1.36, 1.27, 0.93]);
-    new Bag().add(M.frame, rbox(2.9, 0.22, 0.17, 0.015), [0, 2.44, 0.93]).add(M.dark, rbox(2.75, 0.06, 2.0), [0, 2.32, -0.05]).build(chamber, { cast: false });
+    await new Bag().add(M.frame, rbox(2.9, 0.22, 0.17, 0.015), [0, 2.44, 0.93]).add(M.dark, rbox(2.75, 0.06, 2.0), [0, 2.32, -0.05]).build(chamber, { cast: false });
     b.add(M.dark, rbox(2.75, 0.10, 2.1, 0.01), [0, 0.05, 0]);
     for (let i = 0; i < 22; i++) b.add(M.steel, rbox(0.03, 0.03, 1.8, 0.004), [-1.18 + i * 0.1125, 0.115, 0]);
     // two blast wheels, throwing shot from the upper corners
     for (const s of [-1, 1]) b.add(M.navy, rbox(0.34, 0.40, 0.42, 0.03), [s * 1.12, 1.98, -0.28], [0, 0, s * 0.62]).add(M.dark, rbox(0.12, 0.22, 0.28, 0.01), [s * 0.95, 1.86, -0.28], [0, 0, s * 0.62]).add(M.steel, cyl(0.10, 0.04, 24), [s * 1.12, 1.98, -0.05], [Math.PI / 2, 0, 0]);
-    b.build(chamber);
+    await b.build(chamber);
     const plate = pbr({ ...CONTACT, key: 'plate', c: 0x6d6a66, m: 0.6, r: 0.6, t: 'cast', s: 1.1, b: 0.6, g: 0.4, sc: 0x40332b, sa: 0.5, s0: 0.5, s1: 0.8, env: 0.7 });
     const t = new Bag();
     t.add(M.dark, cyl(0.17, 0.3, 32), [0, 0.27, 0]).add(plate, lathe([[0, 0.40], [0.60, 0.40], [0.63, 0.415], [0.63, 0.455], [0.61, 0.47], [0, 0.47]], 64));
     for (let i = 0; i < 12; i++) { const a = i / 12 * TAU; t.add(M.dark, rbox(0.30, 0.014, 0.035, 0.005), [Math.cos(a) * 0.40, 0.474, Math.sin(a) * 0.40], [0, -a, 0]); }
-    t.build(table);
-  }
-
-  await pause();
+    await t.build(table);
+  };
 
   /* ══ finished-goods bay ══════════════════════════════════ */
   const plinth = new THREE.Group(); plinth.position.x = FX; scene.add(plinth);
-  const readyMat = pbr({ c: 0x9fa1a4, m: 0.80, r: 0.66, t: 'cast', s: 3.6, b: 0.4, g: 0.14 });
-  {
+  PARTS.finish = async () => {
+    const readyMat = pbr({ c: 0x9fa1a4, m: 0.80, r: 0.66, t: 'cast', s: 3.6, b: 0.4, g: 0.14 });
     const b = new Bag();
     b.add(M.dark, lathe([[0, 0], [0.70, 0], [0.72, 0.02], [0.72, 0.14], [0.70, 0.16], [0, 0.16]], 72)).add(M.navy, lathe([[0, 0.16], [0.60, 0.16], [0.60, 0.42], [0, 0.42]], 72)).add(M.chrome, lathe([[0.60, 0.40], [0.655, 0.405], [0.665, 0.42], [0.665, 0.452], [0.655, 0.466], [0.625, 0.468], [0.62, 0.462]], 96)).add(pbr({ ...CONTACT, key: 'plate', c: 0x5b626b, r: 0.6, m: 0.1, t: 'metal', s: 1.6, b: 0.12, g: 0.12 }), lathe([[0.622, 0.462], [0.620, 0.469], [0, 0.470]], 72));
-    b.build(plinth);
+    await b.build(plinth);
     const wood = pbr({ c: 0x8a6a45, r: 0.85, t: 'metal', s: 1.1, b: 0.6, g: 0.4, sc: 0x4a3622, sa: 0.6, s0: 0.45, s1: 0.75 });
     const w = new Bag();
     for (const [x, z, ry] of [[-1.95, -2.5, 0.12], [2.05, -2.7, -0.1]]) {
+      await breathe();
       const c = Math.cos(ry), s = Math.sin(ry), at = (u, y, v) => [x + u * c + v * s, y, z - u * s + v * c];
       for (let i = 0; i < 7; i++) w.add(wood, rbox(0.115, 0.022, 1.0, 0.003), at(-0.54 + i * 0.18, 0.135, 0), [0, ry, 0]);
       for (const v of [-0.42, 0, 0.42]) w.add(wood, rbox(1.2, 0.022, 0.09, 0.003), at(0, 0.112, v), [0, ry, 0]).add(wood, rbox(1.2, 0.02, 0.09, 0.003), at(0, 0.012, v), [0, ry, 0]);
       for (const u of [-0.53, 0, 0.53]) for (const v of [-0.42, 0, 0.42]) w.add(wood, rbox(0.12, 0.08, 0.09, 0.004), at(u, 0.062, v), [0, ry, 0]);
     }
-    w.build(plinth);
+    await w.build(plinth);
     for (const [x, z, a] of [[-2.0, -2.72, 0.2], [-1.86, -2.22, 0.05], [2.08, -2.62, -0.08]]) { const m = new THREE.Mesh(castFine, readyMat); m.position.set(x, 0.148 + 0.235, z); m.rotation.y = a; m.castShadow = m.receiveShadow = true; plinth.add(m); }
-  }
-  await pause();
+  };
 
   /* ══ effects used in the steps ═══════════════════════════ */
+  seed = 1977016905;
   const E = {
     bathSparks: sparks(70, { box: [0.5, 0.02, 0.5], dir: [0, 1, 0], spread: 0.45, v: [0.8, 3.0], life: 0.9, w: 0.0026, len: 0.022 }),
     tapSparks: sparks(120, { box: [0.10, 0.02, 0.10], dir: [0, 1, 0], spread: 0.70, v: [0.8, 3.1], life: 0.62, w: 0.0028, len: 0.022 }),
@@ -1502,21 +1617,23 @@ export async function createScene(THREE, canvas, options = {}) {
   };
   const licks = [flame(), flame(), flame()], gas = [flame({ blue: 1 }), flame({ blue: 1 })];
 
-  await pause();
 
   /* scrap already lying in the crucible */
   const heapHeat = { value: 0 };
   const heap = new THREE.Group(); furnace.add(heap);
-  {
+  const heapParts = async () => {
+    seed = -207632238;
     const mat = pbr({ key: 'heap', c: 0x4a3a32, m: 0.55, r: 0.68, t: 'rust', s: 3, b: 0.6, g: 0.5, sc: 0x74391a, sa: 0.7, s0: 0.45, s1: 0.75, u: { uHeat: heapHeat }, head: 'uniform float uHeat;',
       body: 'float ht = uHeat*(.84 + .26*td.b); glow = heat(ht)*smoothstep(.02, .3, uHeat); diffuseColor.rgb *= (1. - .6*smoothstep(0., .4, uHeat))*mix(.35, 1., smoothstep(.9, 1.5, vP.y));' });
+    await soon(mat);
     const b = new Bag();
     for (let i = 0; i < 74; i++) {
+      await breathe();
       const a = rnd() * TAU, r = Math.sqrt(rnd()) * 0.30, y = lerp(0.86, 1.40, i / 73), k = i % 4;
       b.add(mat, k === 0 ? rbox(rr(0.12, 0.24), rr(0.014, 0.03), rr(0.08, 0.15), 0.004) : k === 1 ? cyl(rr(0.012, 0.02), rr(0.2, 0.34), 8) : k === 2 ? rbox(rr(0.07, 0.12), rr(0.05, 0.08), rr(0.08, 0.13), 0.008) : lathe([[0.034, -0.05], [0.044, -0.05], [0.044, 0.05], [0.034, 0.05], [0.034, -0.05]], 14), [Math.cos(a) * r, y, Math.sin(a) * r], [rr(-0.7, 0.7) + (k === 1 ? 1.4 : 0), rnd() * 6, rr(-0.7, 0.7)]);
     }
-    b.build(heap);
-  }
+    await b.build(heap);
+  };
 
   /* ══ views ═══════════════════════════════════════════════
      progress, centre x y z, width and height that must stay in
@@ -1738,7 +1855,7 @@ export async function createScene(THREE, canvas, options = {}) {
       }
       const whole = p < 5.385;
       set(sandTop, whole); sandTop.userData.block.visible = cold;
-      if (set(lumps.mesh, cold && !whole)) lumps.pose(lin(p, 5.42, 5.76), (seg(p, 5.385, 5.40) * (1 - seg(p, 5.46, 5.54)) + 0.5 * seg(p, 5.78, 5.80) * (1 - seg(p, 5.92, 5.96))) * (0.6 + 0.4 * Math.sin(t * 60)), lin(p, 5.77, 5.94));
+      if (lumps.mesh && set(lumps.mesh, cold && !whole)) lumps.pose(lin(p, 5.42, 5.76), (seg(p, 5.385, 5.40) * (1 - seg(p, 5.46, 5.54)) + 0.5 * seg(p, 5.78, 5.80) * (1 - seg(p, 5.92, 5.96))) * (0.6 + 0.4 * Math.sin(t * 60)), lin(p, 5.77, 5.94));
       if (cold) { const k = seg(p, 5.38, 5.48) * (1 - 0.7 * seg(p, 5.66, 5.78)) * (1 - seg(p, 5.90, 5.99)); E.dust.userData.u.uO.value.set(MX + SX, 0.62, 0.1); fxOn(E.dust, 0.42 * k); }
       if (isCut) {
         const k = seg(p, 4.46, 4.52) * (1 - seg(p, 4.74, 4.90));
@@ -1864,6 +1981,8 @@ export async function createScene(THREE, canvas, options = {}) {
       }`,
   });
 
+  const passes = hdrOK ? [...early(down, small), ...early(up, small), ...early(final, null)] : [];
+
   let W = 0, H = 0, smooth = true, hdr = hdrOK;
   const complete = (t) => { const gl = renderer.getContext(); renderer.setRenderTarget(t); const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE; renderer.setRenderTarget(null); return ok; };
   function makeTargets() {
@@ -1936,27 +2055,74 @@ export async function createScene(THREE, canvas, options = {}) {
     camera.updateMatrixWorld();
     draw();
   }
-  /* compile every shader and send every model to the graphics card before the
-     first frame, so scrolling never stutters */
-  async function warm() {
-    hotA.intensity = hotB.intensity = 1;
-    renderer.setRenderTarget(post.scene);
-    try { await renderer.compileAsync(scene, camera); } catch (e) { /* compiled on first use instead */ }
-    if (post.scene) { await early(down, post.mips[0]); await early(up, post.mips[0]); await early(final, null); }
-    renderer.setRenderTarget(null);
-    for (const p of [0.2, 1.5, 2.15, 2.7, 3.5, 4.5, 5.2, 5.6, 6.2, 6.55, 6.85, 7.5]) { render(p, p); await pause(); }
-    if (broken) throw new Error('a shader does not run on this device');
+  /* ══ getting ready, one shot after the other ═════════════
+     parts: what stands in the picture · at: moments that together show every
+     model, material and effect of the shot                    */
+  const SHOTS = [
+    { parts: ['furnace', 'charge', 'crane'], at: [0.2, 1.5, 2.2] },
+    { parts: ['lab'], at: [2.7] },
+    { parts: ['furnace', 'crane', 'ladle', 'grid', 'mould'], at: [3.5, 4.5] },
+    { parts: ['crane', 'grid', 'mould', 'casting', 'lumps'], at: [5.2, 5.6] },
+    { parts: ['grid', 'casting', 'tools'], at: [6.2, 6.53] },
+    { parts: ['casting', 'chamber'], at: [6.85] },
+    { parts: ['casting', 'finish'], at: [7.5] },
+  ];
+  /* made: the kind of picture that a shot has been prepared for (samples per pixel; -1: drawn straight onto the canvas) */
+  const made = SHOTS.map(() => null), built = new Set(), known = new Set();
+  const kindNow = () => (post.scene ? post.scene.samples : -1);
+  let kind = null;                                 // the kind that the models in known have been drawn for
+  const isReady = (p) => made[shotOf(p)] !== null;
+  /* the shot to prepare next: the one on the screen, those that follow, the earlier ones; -1: all done */
+  function next(p) {
+    const s = shotOf(p), open = made.map((m, i) => i).filter((i) => made[i] !== kindNow());
+    return open.find((i) => i >= s) ?? open.pop() ?? -1;
   }
-  /* milliseconds for a typical frame, waiting until the graphics card has finished */
-  async function measure() {
-    const px = new Uint8Array(4), gl = renderer.getContext(), out = [];
-    for (const p of [1.6, 4.55, 4.56, 6.55, 6.56]) {
-      const t0 = performance.now();
-      render(p, p); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-      out.push(performance.now() - t0); await pause();
+  /* Builds the models of a shot, has its shaders compiled in the background and
+     draws everything once out of sight, a little at a time. After that the shot
+     runs without a stutter. */
+  async function prepare(s) {
+    const { parts, at } = SHOTS[s], now = kindNow();
+    if (made[s] === now) return;
+    if (kind !== now) { kind = now; known.clear(); }
+    if (made.some((m) => m !== null)) castingReady();    // takes the longest: started as soon as a first shot is there
+    for (const n of parts) if (!built.has(n)) { await PARTS[n](); built.add(n); await pause(); }
+    if (!options.fast) {
+      const fresh = [];                              // new models, with a moment at which they are in the picture
+      for (const p of at) {
+        update(p, p);
+        scene.traverseVisible((o) => { if (o.material && !known.has(o)) { known.add(o); fresh.push([o, p]); } });
+        await breathe();
+      }
+      for (const [o] of fresh) { askFor(o, post.scene || likeCanvas); await breathe(); }
+      await settled([...fresh.map(([o]) => o.material), ...passes]);
+      const sets = new Map();                        // models with the same shader are drawn together
+      for (const [o, p] of fresh) { const k = p + o.material.customProgramCacheKey() + o.material.type + (o.material.isShaderMaterial ? o.material.id : ''); if (!sets.has(k)) sets.set(k, [p, []]); sets.get(k)[1].push(o); }
+      for (const [p, list] of sets.values()) for (let i = 0; i < list.length; i += 6) { prime(p, list.slice(i, i + 6)); await drawn(); }
+      if (broken) throw new Error('a shader does not run on this device');
     }
-    return out.sort((a, b) => a - b)[2];
+    made[s] = now;
   }
+  /* first drawing of some models: they alone are visible to layer 1 */
+  function prime(p, list) {
+    update(p, p); aim(p, p); camera.updateMatrixWorld();
+    const cull = list.map((o) => { const c = o.frustumCulled; o.frustumCulled = false; o.layers.enable(1); return c; });
+    camera.layers.set(1);
+    renderer.setRenderTarget(post.scene || likeCanvas); renderer.render(scene, camera); renderer.setRenderTarget(null);
+    camera.layers.set(0);
+    list.forEach((o, i) => { o.frustumCulled = cull[i]; o.layers.disable(1); });
+  }
+  /* milliseconds for a typical picture of a shot, waiting until the graphics card has finished */
+  async function measure(s) {
+    const px = new Uint8Array(4), out = [], at = SHOTS[s].at, p = at[Math.min(1, at.length - 1)];
+    for (let i = 0; i < 4; i++) {
+      const t0 = performance.now();
+      render(p, p + i * 0.03); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      out.push(performance.now() - t0); await frame();
+    }
+    return out.sort((a, b) => a - b)[1];
+  }
+  function dispose() { renderer.dispose(); renderer.forceContextLoss(); }
 
-  return { renderer, resize, setTier, render, warm, measure, look, safe, get tier() { return tier; }, post: () => !!post.scene };
+  await Promise.all([surfacesDone, lightDone]);
+  return { renderer, resize, setTier, render, next, prepare, isReady, measure, dispose, look, safe, get tier() { return tier; }, post: () => !!post.scene };
 }
