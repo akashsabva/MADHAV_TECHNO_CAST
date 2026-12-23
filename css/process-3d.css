@@ -1,10 +1,9 @@
 /* ── PROCESS: scroll-driven 3D (home page) ──────────────────────────
-   Without .p3d--live (no JS, no WebGL, reduced motion) the steps show
-   as a static grid of cards. js/process-3d.js adds .p3d--live once the
-   3D scene is running. */
+   Without .p3d--live (no JS, no WebGL 2, reduced motion, data saver)
+   the steps show as a static grid of cards. js/process-3d.js adds
+   .p3d--live when the 3D scene can run. */
 
 .p3d {
-  --p3d-steps: 8;
   --p3d-nav: 72px;
   background: radial-gradient(ellipse at 50% 0%, #13254a 0%, var(--clr-dark) 70%);
   padding-bottom: var(--section-pad);
@@ -84,16 +83,31 @@
 /* ── Live 3D mode ── */
 .p3d--live { padding-bottom: 0; }
 
+/* --p3d-scroll: length of the scroll in vh, set by the script */
 .p3d--live .p3d__track {
   position: relative;
-  height: calc(var(--p3d-steps) * 85vh + 100vh);
+  height: calc(var(--p3d-scroll, 700) * 1vh + 100vh);
 }
 
+/* lvh: the picture keeps its size when a phone hides its address bar */
 .p3d--live .p3d__stage {
   position: sticky;
   top: var(--p3d-nav);
   height: calc(100vh - var(--p3d-nav));
+  height: calc(100lvh - var(--p3d-nav));
   overflow: hidden;
+  background: radial-gradient(ellipse at 60% 55%, #16243f 0%, #0c1629 55%, var(--clr-dark) 100%);
+}
+
+.p3d__probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 100vh;
+  height: 100svh;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .p3d--live .p3d__canvas {
@@ -102,11 +116,30 @@
   inset: 0;
   width: 100%;
   height: 100%;
+  transition: opacity 0.6s ease;
 }
+.p3d--loading .p3d__canvas { opacity: 0; }
+
+/* small ring while the 3D scene loads */
+.p3d--loading .p3d__stage::after {
+  content: "";
+  position: absolute;
+  left: 62%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.14);
+  border-top-color: var(--clr-accent);
+  animation: p3d-turn 0.9s linear infinite;
+}
+@keyframes p3d-turn { to { transform: rotate(360deg); } }
 
 .p3d--live .p3d__overlay {
   position: relative;
   height: 100%;
+  max-width: 1560px;
   pointer-events: none;
 }
 
@@ -115,21 +148,20 @@
   position: absolute;
   left: 24px;
   top: 50%;
-  transform: translateY(-50%);
-  width: min(380px, calc(100% - 48px));
+  width: min(380px, 38%);
 }
 
 .p3d--live .p3d__step {
   position: absolute;
   left: 0;
   top: 0;
-  transform: translateY(-50%) translateX(-16px);
   width: 100%;
+  transform: translateY(-50%) translateX(-16px);
   opacity: 0;
   visibility: hidden;
-  background: rgba(9, 17, 36, 0.72);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(9, 17, 36, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   border-color: rgba(56, 189, 248, 0.25);
   transition: opacity 0.35s ease, transform 0.35s ease, visibility 0s linear 0.35s;
 }
@@ -142,55 +174,116 @@
   transition: opacity 0.35s ease, transform 0.35s ease, visibility 0s;
 }
 
+/* progress: a column of dots; the button is larger than the dot it shows */
 .p3d--live .p3d__progress {
   display: flex;
   flex-direction: column;
-  gap: 10px;
   position: absolute;
-  right: 20px;
+  right: 12px;
   top: 50%;
   transform: translateY(-50%);
+  padding: 6px 2px;
+  border-radius: 16px;
+  background: rgba(9, 17, 36, 0.42);
 }
 
 .p3d__dot {
-  width: 12px;
-  height: 12px;
+  position: relative;
+  width: 24px;
+  height: 24px;
   padding: 0;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.45);
-  background: transparent;
+  border: 0;
+  background: none;
   cursor: pointer;
+}
+.p3d__dot::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.5);
   transition: background 0.2s, border-color 0.2s, transform 0.2s;
 }
-.p3d__dot.is-done { background: rgba(56, 189, 248, 0.45); border-color: rgba(56, 189, 248, 0.6); }
-.p3d__dot.is-active { background: var(--clr-accent); border-color: var(--clr-accent); transform: scale(1.3); }
-.p3d__dot:focus-visible { outline: 2px solid #fbbf24; outline-offset: 3px; }
+.p3d__dot.is-done::before { background: rgba(56, 189, 248, 0.45); border-color: rgba(56, 189, 248, 0.6); }
+.p3d__dot.is-active::before { background: var(--clr-accent); border-color: var(--clr-accent); transform: scale(1.3); }
+.p3d__dot:focus-visible { outline: 2px solid #fbbf24; outline-offset: 1px; border-radius: 6px; }
 
-@media (max-width: 768px) {
-  .p3d--live .p3d__steps {
-    top: 40px;
-    left: 16px;
-    transform: none;
-    width: calc(100% - 32px);
-  }
-  .p3d--live .p3d__step {
-    transform: translateY(-12px);
-    padding: 16px 18px;
-  }
-  .p3d--live .p3d__step.is-active { transform: none; }
-  .p3d--live .p3d__step-head { margin-bottom: 6px; }
-  .p3d--live .p3d__icon { font-size: 1.5rem; }
-  .p3d--live .p3d__title { font-size: 0.98rem; margin-bottom: 4px; }
-  .p3d--live .p3d__text { font-size: 0.82rem; line-height: 1.55; }
-  .p3d--live .p3d__cta { margin-top: 10px; padding: 10px 20px; }
+/* Card above the picture: phones and tablets held upright.
+   Bar on top: also phones held sideways. */
+@media (orientation: portrait) and (max-width: 1100px), (max-height: 560px) {
   .p3d--live .p3d__progress {
     flex-direction: row;
-    top: 14px;
-    right: auto;
-    left: 50%;
-    transform: translateX(-50%);
+    gap: 5px;
+    left: 0;
+    right: 0;
+    top: 6px;
+    margin: 0 auto;
+    max-width: 620px;
+    padding: 0 16px;
+    transform: none;
+    background: none;
   }
-  .p3d__dot { width: 10px; height: 10px; }
+  /* the bars stay readable in front of bright parts of the picture */
+  .p3d--live .p3d__stage::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 110px;
+    z-index: 1;
+    background: linear-gradient(rgba(9, 17, 36, 0.72), rgba(9, 17, 36, 0));
+    pointer-events: none;
+  }
+  .p3d--live .p3d__overlay,
+  .p3d--live .p3d__progress { z-index: 2; }
+  .p3d__dot { flex: 1; width: auto; }
+  .p3d__dot::before,
+  .p3d__dot::after {
+    content: "";
+    position: absolute;
+    inset: 10px 0;
+    border: 0;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.24);
+  }
+  .p3d__dot::after { background: var(--clr-accent); transform: scaleX(0); transform-origin: left; }
+  .p3d__dot.is-active::before { background: rgba(255, 255, 255, 0.24); transform: none; }
+  .p3d__dot.is-done::before { background: rgba(255, 255, 255, 0.24); }
+  .p3d__dot.is-done::after { transform: none; }
+  .p3d__dot.is-active::after { transform: scaleX(var(--p3d-fill, 0)); }
+
+  /* number, title and symbol in one line, text below */
+  .p3d--live .p3d__step {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    column-gap: 10px;
+    padding: 12px 14px;
+  }
+  .p3d--live .p3d__step-head { display: contents; }
+  .p3d--live .p3d__num { grid-area: 1 / 1; }
+  .p3d--live .p3d__title { grid-area: 1 / 2; margin: 0; font-size: 1rem; line-height: 1.3; }
+  .p3d--live .p3d__icon { grid-area: 1 / 3; font-size: 1.45rem; }
+  .p3d--live .p3d__text { grid-area: 2 / 1 / 3 / 4; margin-top: 6px; font-size: 0.84rem; line-height: 1.5; }
+  .p3d--live .p3d__cta { grid-area: 3 / 1 / 4 / 4; justify-self: start; margin-top: 10px; padding: 9px 18px; font-size: 0.85rem; }
+}
+
+@media (orientation: portrait) and (max-width: 1100px) {
+  .p3d--live .p3d__steps {
+    top: 34px;
+    left: 16px;
+    right: 16px;
+    width: auto;
+    max-width: 620px;
+    margin: 0 auto;
+  }
+  .p3d--live .p3d__step { transform: translateY(-10px); }
+  .p3d--live .p3d__step.is-active { transform: none; }
+  .p3d--loading .p3d__stage::after { left: 50%; top: 60%; }
+}
+
+@media (max-height: 560px) and (orientation: landscape) {
+  .p3d--live .p3d__steps { left: 16px; top: calc(50% + 10px); width: min(320px, 40%); }
+  .p3d--live .p3d__text { font-size: 0.8rem; line-height: 1.45; }
 }
 
 @media (prefers-reduced-motion: reduce) {
