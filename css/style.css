@@ -3202,6 +3202,8 @@ button.navbar__link {
 .form__captcha:empty { display: none; }
 .form__captcha { margin: 4px 0 16px; }
 .spec-table td.nw { white-space: nowrap; }
+.spec-table a, .spec-note a { color: var(--clr-primary); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.spec-table a:hover, .spec-note a:hover { color: var(--clr-primary-light); }
 
 /* ═══════════════════════════════════════
    MOBILE FIXES — tables, contact page
@@ -3218,6 +3220,7 @@ button.navbar__link {
   .spec-table thead th:first-child { background: var(--clr-primary); }
   .spec-table tbody td:first-child { background: var(--clr-white); font-weight: 600; box-shadow: 3px 0 6px -3px rgba(0,0,0,0.18); }
   .spec-table tbody tr:nth-child(even) td:first-child { background: var(--clr-grey-1); }
+  .spec-table a { display: inline-block; padding: 4px 0; } /* easier to tap */
 
   .tech-table-wrap .tech-table { min-width: 0; font-size: 0.82rem; }
   .tech-table-wrap .tech-table th,
@@ -3233,6 +3236,7 @@ button.navbar__link {
     display: flex; align-items: center; gap: 6px;
     margin: 0 0 8px; font-size: 0.8rem; color: var(--clr-text-muted);
   }
+  .table-swipe-hint[hidden] { display: none; } /* the table fits: nothing to swipe */
   .table-swipe-hint i { font-size: 1.05rem; color: var(--clr-primary); }
 
   .product-card__tag { font-size: 0.78rem; }
@@ -3241,6 +3245,11 @@ button.navbar__link {
   .contact-page__grid { grid-template-columns: minmax(0, 1fr); }
   .contact-page__grid > * { min-width: 0; }
   .contact-card__value { overflow-wrap: anywhere; }
+}
+
+/* Grade tables on small phones: slightly tighter cells, so that they fit without swiping */
+@media (max-width: 380px) {
+  .spec-table--fit th, .spec-table--fit td { padding-left: 7px; padding-right: 7px; }
 }
 
 /* reCAPTCHA box is a fixed 304px wide: shrink it on small phones */
