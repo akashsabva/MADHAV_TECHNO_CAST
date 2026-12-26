@@ -480,4 +480,6 @@
   }
   update();
   window.addEventListener('resize', update);
+  window.addEventListener('load', update);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(update); // the web fonts change the widths
 })();
