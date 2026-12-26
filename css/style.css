@@ -3148,6 +3148,7 @@ button.navbar__link {
     font-weight: 600;
     margin-top: 6px;
   }
+  .infra-card--dark .infra-card__desc-toggle { color: #fff; }
 }
 
 /* ── Prevent Mobile Text Overwrite/Overlap ── */
